@@ -229,7 +229,7 @@ describe('runCode drivers', () => {
   it('python: returns the result when the code replaces or closes sys.stdout', { skip: !python && 'python3 not installed' }, () => {
     assert.equal(runDriver('python3', '-c', PYTHON_DRIVER, 'import sys, io\nsys.stdout = io.StringIO()\n1 + 1').result, '2');
     const closed = runDriver('python3', '-c', PYTHON_DRIVER, 'import sys\nprint("x")\nsys.stdout.close()\n3');
-    assert.deepEqual([closed.stdout, closed.result, closed.exitCode], ['x\n', '3', 0]);
+    assert.deepEqual([closed.stdout.replace(/\r\n/g, '\n'), closed.result, closed.exitCode], ['x\n', '3', 0]);
   });
 
   it('javascript: supports import(), object literals and a patched stdout', () => {
