@@ -232,6 +232,37 @@ describe('runCode drivers', () => {
     assert.deepEqual([run.stdout, run.result], ['', 'True']);
   });
 
+  it('python: spawned multiprocessing workers can import the code', { skip: !python && 'python3 not installed' }, () => {
+    const run = runDriver('python3', '-c', PYTHON_DRIVER,
+      "import multiprocessing as mp\ndef f(x): return x * 2\nif __name__ == '__main__':\n" +
+      "    with mp.get_context('spawn').Pool(1) as pool:\n        print(pool.map(f, [1, 2]))\n" +
+      'import os\nos.path.exists(__file__)');
+    assert.deepEqual([run.stdout.replace(/\r\n/g, '\n'), run.result, run.error], ['[2, 4]\n', 'True', undefined]);
+  });
+
+  it('python: reports after the code closes fd 1, and sys.exit sets no error', { skip: !python && 'python3 not installed' }, () => {
+    const closed = runDriver('python3', '-c', PYTHON_DRIVER, 'import os\nos.close(1)\n1');
+    assert.deepEqual([closed.exitCode, closed.result, closed.error], [0, '1', undefined]);
+    const exited = runDriver('python3', '-c', PYTHON_DRIVER, "import sys\nsys.exit('fatal')");
+    assert.deepEqual([exited.exitCode, exited.error], [1, undefined]);
+    assert.match(exited.stderr, /fatal/);
+  });
+
+  it('javascript: reports a late throw from a timer', () => {
+    const late = runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, "setTimeout(() => { throw new Error('late') }, 10); 5");
+    assert.deepEqual([late.exitCode, late.result, late.error], [1, '5', { name: 'Error', value: 'late' }]);
+  });
+
+  // spawnSync connects stdout with a socket, which ending shuts down; a Sprite and a shell use a pipe.
+  it('javascript: returns the result after the code ends stdout', { skip: process.platform === 'win32' && 'needs sh' }, () => {
+    const child = spawnSync('sh', ['-c', '"$0" -e "$1" | cat', process.execPath, JAVASCRIPT_DRIVER], {
+      input: 'process.stdout.end(); 1',
+      env: { ...process.env, SPRITES_RUN_CODE_NONCE: 'n' },
+      encoding: 'utf8',
+    });
+    assert.deepEqual(parseRunCodeOutput(child.stdout, 'n'), { stdout: '', result: '1' });
+  });
+
   it('javascript: returns the completion value and awaits a promise', () => {
     assert.deepEqual(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'console.log("hi"); 1 + 1'), {
       exitCode: 0, stderr: '', stdout: 'hi\n', result: '2',

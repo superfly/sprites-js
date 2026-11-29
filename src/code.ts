@@ -12,21 +12,38 @@ import type { ExecResult, RunCodeError, RunCodeLanguage, RunCodeOptions, RunCode
 const NONCE_ENV = 'SPRITES_RUN_CODE_NONCE';
 
 /**
- * Reads the code from stdin, runs it as a fresh `__main__` module (so unittest and
- * pickle find what it defines), and evaluates a
+ * Reads the code from stdin, runs it as a fresh `__main__` module (so unittest,
+ * pickle and multiprocessing find what it defines), and evaluates a
  * trailing expression separately so its value can be returned, as a REPL would.
  */
 export const PYTHON_DRIVER = String.raw`
-import ast, json, linecache, os, sys, traceback, types
+import ast, json, linecache, os, sys, tempfile, traceback, types
 _nonce = os.environ.pop("${NONCE_ENV}", "")
 _pid = os.getpid()
+# The marker goes to a copy of fd 1, so it still arrives if the code closes stdout.
+try:
+    _marker_fd = os.dup(1)
+except OSError:
+    _marker_fd = 1
 _src = sys.stdin.read()
 linecache.cache["<code>"] = (len(_src), None, _src.splitlines(True), "<code>")
 _main = types.ModuleType("__main__")
 _main.__builtins__ = __builtins__
+# A copy of the code on disk gives __main__ a __file__, which multiprocessing's
+# spawn and forkserver workers import to find the functions the code defines.
+_path = None
+try:
+    _tmp, _path = tempfile.mkstemp(prefix="run-code-", suffix=".py")
+    with os.fdopen(_tmp, "w", encoding="utf-8") as _file:
+        _file.write(_src)
+    _main.__file__ = _path
+    sys.argv = [_path]
+except Exception:
+    pass
 sys.modules["__main__"] = _main
 _globals = _main.__dict__
 _out = {"result": None, "error": None}
+_exit = None
 try:
     _tree = ast.parse(_src, "<code>", "exec")
     _last = None
@@ -37,8 +54,8 @@ try:
         _value = eval(compile(_last, "<code>", "eval"), _globals)
         if _value is not None:
             _out["result"] = repr(_value)
-except SystemExit:
-    raise
+except SystemExit as _e:
+    _exit = _e
 except BaseException as _e:
     _tb = _e.__traceback__
     while _tb is not None and _tb.tb_frame.f_code.co_filename != "<code>":
@@ -59,11 +76,22 @@ for _stream in (sys.stdout, sys.stderr, sys.__stdout__):
         pass
 # A process the code forked only reports through its parent.
 if os.getpid() != _pid:
+    if _exit is not None:
+        raise _exit
     os._exit(1 if _out["error"] else 0)
-# Write to fd 1 directly, in case the code replaced or closed sys.stdout.
+if _path is not None:
+    try:
+        os.unlink(_path)
+    except OSError:
+        pass
+if _exit is not None:
+    raise _exit
 _data = ("\x1f" + _nonce + "\x1f" + json.dumps(_out) + "\x1e" + _nonce + "\x1e").encode()
-while _data:
-    _data = _data[os.write(1, _data):]
+try:
+    while _data:
+        _data = _data[os.write(_marker_fd, _data):]
+except OSError:
+    pass
 sys.exit(1 if _out["error"] else 0)
 `;
 
@@ -76,7 +104,7 @@ export const JAVASCRIPT_DRIVER = String.raw`
 // Everything here is inside a function, so the code can't see or redeclare these names.
 const vm = require('node:vm');
 const util = require('node:util');
-const writeStdout = process.stdout.write.bind(process.stdout);
+const fs = require('node:fs');
 // The default loader for import() is flagged experimental; that warning isn't the code's output.
 const emitWarning = process.emitWarning;
 process.emitWarning = function (warning, ...rest) {
@@ -98,25 +126,32 @@ const report = (e) => {
   const lines = stack.split('\n').filter((line) => !/^\s+at (?:.*\[eval\]|.*\(node:|node:)/.test(line));
   process.stderr.write(lines.join('\n') + '\n');
 };
-let written = false;
-let pending = null;
-const finish = (out) => {
-  if (written) return;
-  written = true;
-  writeStdout('\x1f' + nonce + '\x1f' + JSON.stringify(out) + '\x1e' + nonce + '\x1e');
-};
+const out = { result: null, error: null };
+let settled = false;
+// The marker is written as the process exits, so a later throw from a timer is still
+// reported. It goes straight to fd 1, in case the code ended or replaced process.stdout.
+process.on('exit', () => {
+  const data = Buffer.from('\x1f' + nonce + '\x1f' + JSON.stringify(out) + '\x1e' + nonce + '\x1e');
+  let offset = 0;
+  while (offset < data.length) {
+    try {
+      offset += fs.writeSync(1, data, offset);
+    } catch (e) {
+      if (!e || e.code !== 'EAGAIN') break;
+    }
+  }
+});
 // The event loop emptied while a returned promise was still pending.
 process.on('beforeExit', () => {
-  if (written) return;
+  if (settled) return;
+  settled = true;
   process.exitCode = 1;
-  finish({ result: null, error: { name: 'Error', value: 'The returned promise never settled' } });
+  if (!out.error) out.error = { name: 'Error', value: 'The returned promise never settled' };
 });
 // A throw from a timer or an unhandled rejection ends the run, as it would in node.
 const onUncaught = (e) => {
   report(e);
-  const out = pending || { result: null, error: null };
   if (!out.error) out.error = describe(e);
-  finish(out);
   process.exit(1);
 };
 process.on('uncaughtException', onUncaught);
@@ -124,7 +159,6 @@ process.on('unhandledRejection', onUncaught);
 const chunks = [];
 process.stdin.on('data', (chunk) => chunks.push(chunk));
 process.stdin.on('end', async () => {
-  const out = { result: null, error: null };
   try {
     globalThis.require = require;
     let source = Buffer.concat(chunks).toString('utf8');
@@ -141,13 +175,10 @@ process.stdin.on('end', async () => {
     if (value !== undefined) out.result = util.inspect(value);
   } catch (e) {
     report(e);
-    out.error = describe(e);
+    if (!out.error) out.error = describe(e);
     process.exitCode = 1;
   }
-  // Let rejections the code left unhandled surface before reporting.
-  pending = out;
-  await new Promise((resolve) => setImmediate(resolve));
-  finish(out);
+  settled = true;
 });
 })();
 `;
@@ -157,7 +188,7 @@ process.stdin.on('end', async () => {
  * commands in it that read stdin see EOF. The script runs only if it was written in
  * full. The file is opened on fd 3 and removed before bash replaces this shell, so
  * signals go straight to the script and no file is left behind, even after KILL.
- * Inside the script, $0 is /dev/fd/3.
+ * Inside the script, $0 is /dev/fd/3, which the script's first command closes.
  */
 export const BASH_DRIVER = [
   'f=$(mktemp) || { echo "runCode: could not create a temp file for the script" >&2; exit 125; }',

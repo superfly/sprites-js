@@ -211,17 +211,19 @@ expression. It is undefined when the code ends in a statement, the value is
 `None` or `undefined`, or the language is bash. In JavaScript a returned promise
 is awaited, so wrap `await` in an async function: `(async () => { ... })()`.
 
-Code that raises or exits non-zero resolves rather than rejects, with `error`
-(`{ name, value }`), the traceback in `stderr` and the interpreter's `exitCode`.
-Timeouts, aborts and connection failures still reject. `RunCodeOptions` takes
-`cwd`, `env`, `timeout`, `signal` and `maxBuffer`.
+Code that raises resolves rather than rejects, with `error` (`{ name, value }`),
+the traceback in `stderr` and the interpreter's `exitCode`. Code that exits on
+purpose (`sys.exit(2)`, `process.exit(2)`) sets only `exitCode`, so check it as
+well as `error`. Timeouts, aborts and connection failures still reject.
+`RunCodeOptions` takes `cwd`, `env`, `timeout`, `signal` and `maxBuffer`.
 
-In JavaScript, a throw from a timer or an unhandled rejection also ends the
-run with `error` set, unless the result was already returned; then it shows only
-in `stderr` and `exitCode`. In bash, `$0` is `/dev/fd/3`.
+In JavaScript, a throw from a timer or an unhandled rejection also sets `error`,
+and `result` keeps the last value if it was reached.
 
 Each call starts a new interpreter, so variables don't carry over between calls.
-Files written to the Sprite do.
+Files written to the Sprite do. In Python, `__file__` is a temporary copy of the
+code, so `multiprocessing` workers can import it. In bash, `$0` is `/dev/fd/3`,
+which is already closed, so the script can't read itself.
 
 ### TTY Mode
 

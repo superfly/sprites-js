@@ -1021,7 +1021,9 @@ export interface RunCodeResult {
   /**
    * The value of the last expression, as Python `repr()` or Node `util.inspect()` text.
    * Undefined when the code ends in a statement, the value is `None`/`undefined`,
-   * the code raised, or the language is bash.
+   * the code raised before the last expression, or the language is bash. In
+   * JavaScript it can be set together with `error` when a timer throws or a
+   * rejection goes unhandled after the last expression ran.
    */
   result?: string;
   /** The exception the code raised, if any (python and javascript) */
