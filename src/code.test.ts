@@ -200,6 +200,14 @@ describe('runCode drivers', () => {
     assert.equal(runDriver('python3', '-c', PYTHON_DRIVER, 'import sys\nsys.exit(3)').exitCode, 3);
   });
 
+  it('python: runs as __main__, so unittest and pickle see the code', { skip: !python && 'python3 not installed' }, () => {
+    const tests = runDriver('python3', '-c', PYTHON_DRIVER,
+      'import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\nunittest.main(exit=False)');
+    assert.match(tests.stderr, /Ran 1 test/);
+    const pickled = runDriver('python3', '-c', PYTHON_DRIVER, 'import pickle\nclass P: pass\ntype(pickle.loads(pickle.dumps(P()))).__name__');
+    assert.equal(pickled.result, "'P'");
+  });
+
   it('javascript: returns the completion value and awaits a promise', () => {
     assert.deepEqual(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'console.log("hi"); 1 + 1'), {
       exitCode: 0, stderr: '', stdout: 'hi\n', result: '2',

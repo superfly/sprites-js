@@ -12,15 +12,19 @@ import type { ExecResult, RunCodeError, RunCodeLanguage, RunCodeOptions, RunCode
 const NONCE_ENV = 'SPRITES_RUN_CODE_NONCE';
 
 /**
- * Reads the code from stdin, runs it with `__name__ == "__main__"`, and evaluates a
+ * Reads the code from stdin, runs it as a fresh `__main__` module (so unittest and
+ * pickle find what it defines), and evaluates a
  * trailing expression separately so its value can be returned, as a REPL would.
  */
 export const PYTHON_DRIVER = String.raw`
-import ast, json, linecache, os, sys, traceback
+import ast, json, linecache, os, sys, traceback, types
 _nonce = os.environ.pop("${NONCE_ENV}", "")
 _src = sys.stdin.read()
 linecache.cache["<code>"] = (len(_src), None, _src.splitlines(True), "<code>")
-_globals = {"__name__": "__main__", "__builtins__": __builtins__}
+_main = types.ModuleType("__main__")
+_main.__builtins__ = __builtins__
+sys.modules["__main__"] = _main
+_globals = _main.__dict__
 _out = {"result": None, "error": None}
 try:
     _tree = ast.parse(_src, "<code>", "exec")
@@ -77,8 +81,11 @@ process.stdin.on('end', async () => {
 });
 `;
 
-/** Reads the whole script from stdin first, so commands in it that read stdin see EOF. */
-const BASH_DRIVER = 'exec bash -c "$(cat)" bash';
+/**
+ * Stages the script from stdin in a temp file, so its size isn't limited by argv and
+ * commands in it that read stdin see EOF.
+ */
+const BASH_DRIVER = 'f=$(mktemp) || exit 125; cat > "$f"; bash "$f"; s=$?; rm -f "$f"; exit $s';
 
 function interpreter(language: RunCodeLanguage): [string, string[]] {
   switch (language) {
@@ -95,8 +102,8 @@ function interpreter(language: RunCodeLanguage): [string, string[]] {
 
 /**
  * Split the driver's marker out of stdout. The marker is
- * `\x1f<nonce>\x1f<json>\x1e<nonce>\x1e`; the nonce is random per run, so code
- * cannot forge it. Output written after the marker (for example by a timer that
+ * `\x1f<nonce>\x1f<json>\x1e<nonce>\x1e`; the nonce is random per run, so output
+ * from the code won't be mistaken for it. Output written after the marker (for example by a timer that
  * fires late) is kept.
  */
 export function parseRunCodeOutput(
