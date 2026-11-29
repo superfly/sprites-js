@@ -156,6 +156,16 @@ describe('Sprite.runCode', () => {
     assert.deepEqual(await run, { stdout: 'hi\n', stderr: '', exitCode: 4 });
   });
 
+  it('rejects when the connection closes before the code exits', async () => {
+    MockWebSocket.instances = [];
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+    const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+    const run = sprite.runCode('import time; time.sleep(60)');
+    await settle();
+    MockWebSocket.instances[0].close(1006, 'gone');
+    await assert.rejects(run, /connection closed before the code finished/);
+  });
+
   it('rejects an unsupported language before connecting', async () => {
     MockWebSocket.instances = [];
     globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
@@ -214,6 +224,26 @@ describe('runCode drivers', () => {
     });
     assert.equal(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'Promise.resolve({ a: 1 })').result, '{ a: 1 }');
     assert.equal(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'require("node:path").sep.length').result, '1');
+  });
+
+  it('python: returns the result when the code replaces or closes sys.stdout', { skip: !python && 'python3 not installed' }, () => {
+    assert.equal(runDriver('python3', '-c', PYTHON_DRIVER, 'import sys, io\nsys.stdout = io.StringIO()\n1 + 1').result, '2');
+    const closed = runDriver('python3', '-c', PYTHON_DRIVER, 'import sys\nprint("x")\nsys.stdout.close()\n3');
+    assert.deepEqual([closed.stdout, closed.result, closed.exitCode], ['x\n', '3', 0]);
+  });
+
+  it('javascript: supports import(), object literals and a patched stdout', () => {
+    const imported = runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, '(async () => (await import("node:path")).sep.length)()');
+    assert.deepEqual([imported.result, imported.stderr], ['1', '']);
+    assert.equal(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, '{a: 1}').result, '{ a: 1 }');
+    assert.equal(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, '{ let x = 2; x }').result, '2');
+    assert.equal(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'process.stdout.write = () => true; 7').result, '7');
+  });
+
+  it('javascript: keeps the error message line when it mentions node:', () => {
+    const run = runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'throw new Error("cannot reach node: down")');
+    assert.match(run.stderr, /Error: cannot reach node: down/);
+    assert.match(run.stderr, /throw new Error/);
   });
 
   it('javascript: reports a thrown error', () => {

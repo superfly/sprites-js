@@ -325,6 +325,14 @@ describe('SpriteCommand and Sprite execution interfaces', () => {
     assert.equal((await controlled).exitCode, 0);
 
     await assert.rejects(() => client.sprite('demo').execFile('cat', [], { input: 'x', tty: true }), /tty/);
+
+    const large = client.sprite('demo').execFile('cat', [], { input: Buffer.alloc(150 * 1024, 1) });
+    await new Promise(resolve => setImmediate(resolve));
+    const largeWs = MockWebSocket.instances.at(-1)!;
+    const frames = largeWs.sent.filter((value): value is Buffer => Buffer.isBuffer(value));
+    assert.deepEqual(frames.map(value => value.length - 1), [64 * 1024, 64 * 1024, 22 * 1024, 0]);
+    largeWs.dispatch('message', { data: binary(StreamID.Exit, 0) });
+    assert.equal((await large).exitCode, 0);
   });
 
   it('does not retry a timed-out control operation', async (t) => {

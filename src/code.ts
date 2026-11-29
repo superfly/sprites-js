@@ -42,10 +42,15 @@ except Exception as _e:
         _tb = _tb.tb_next
     traceback.print_exception(type(_e), _e, _tb)
     _out["error"] = {"name": type(_e).__name__, "value": str(_e)}
-sys.stdout.flush()
-sys.stderr.flush()
-sys.stdout.write("\x1f" + _nonce + "\x1f" + json.dumps(_out) + "\x1e" + _nonce + "\x1e")
-sys.stdout.flush()
+for _stream in (sys.stdout, sys.stderr, sys.__stdout__):
+    try:
+        _stream.flush()
+    except Exception:
+        pass
+# Write to fd 1 directly, in case the code replaced or closed sys.stdout.
+_data = ("\x1f" + _nonce + "\x1f" + json.dumps(_out) + "\x1e" + _nonce + "\x1e").encode()
+while _data:
+    _data = _data[os.write(1, _data):]
 sys.exit(1 if _out["error"] else 0)
 `;
 
@@ -56,6 +61,13 @@ sys.exit(1 if _out["error"] else 0)
 export const JAVASCRIPT_DRIVER = String.raw`
 const vm = require('node:vm');
 const util = require('node:util');
+const writeStdout = process.stdout.write.bind(process.stdout);
+// The default loader for import() is flagged experimental; that warning isn't the code's output.
+const emitWarning = process.emitWarning;
+process.emitWarning = function (warning, ...rest) {
+  if (String((warning && warning.message) || warning).includes('USE_MAIN_CONTEXT_DEFAULT_LOADER')) return;
+  return emitWarning.call(this, warning, ...rest);
+};
 const nonce = process.env.${NONCE_ENV} || '';
 delete process.env.${NONCE_ENV};
 const chunks = [];
@@ -64,12 +76,20 @@ process.stdin.on('end', async () => {
   const out = { result: null, error: null };
   try {
     globalThis.require = require;
-    let value = vm.runInThisContext(Buffer.concat(chunks).toString('utf8'), { filename: '<code>' });
+    let source = Buffer.concat(chunks).toString('utf8');
+    // Like the REPL, read a leading { as an object literal when that parses.
+    if (/^\s*\{/.test(source) && !/;\s*$/.test(source)) {
+      try { new vm.Script('(' + source + '\n)'); source = '(' + source + '\n)'; } catch {}
+    }
+    let value = vm.runInThisContext(source, {
+      filename: '<code>',
+      importModuleDynamically: vm.constants && vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+    });
     if (value !== null && typeof value === 'object' && typeof value.then === 'function') value = await value;
     if (value !== undefined) out.result = util.inspect(value);
   } catch (e) {
     const stack = e && e.stack ? String(e.stack) : String(e);
-    const lines = stack.split('\n').filter((line) => !/\[eval\]|[( ]node:/.test(line));
+    const lines = stack.split('\n').filter((line) => !/^\s+at (?:.*\[eval\]|.*\(node:|node:)/.test(line));
     process.stderr.write(lines.join('\n') + '\n');
     out.error = {
       name: e && e.name ? String(e.name) : 'Error',
@@ -77,15 +97,22 @@ process.stdin.on('end', async () => {
     };
     process.exitCode = 1;
   }
-  process.stdout.write('\x1f' + nonce + '\x1f' + JSON.stringify(out) + '\x1e' + nonce + '\x1e');
+  writeStdout('\x1f' + nonce + '\x1f' + JSON.stringify(out) + '\x1e' + nonce + '\x1e');
 });
 `;
 
 /**
  * Stages the script from stdin in a temp file, so its size isn't limited by argv and
- * commands in it that read stdin see EOF.
+ * commands in it that read stdin see EOF. The script runs only if it was written in
+ * full, and the file is removed on exit, including after HUP, INT or TERM.
  */
-const BASH_DRIVER = 'f=$(mktemp) || exit 125; cat > "$f"; bash "$f"; s=$?; rm -f "$f"; exit $s';
+const BASH_DRIVER = [
+  'f=$(mktemp) || exit 125',
+  'trap \'rm -f "$f"\' EXIT',
+  "trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
+  'cat > "$f" || exit 125',
+  'bash "$f"',
+].join('\n');
 
 function interpreter(language: RunCodeLanguage): [string, string[]] {
   switch (language) {
@@ -165,6 +192,10 @@ export async function runCode(
     });
   } catch (error) {
     if (!(error instanceof ExecError)) throw error;
+    // A negative exit code means the connection closed before the process exited.
+    if (error.result.exitCode < 0) {
+      throw new Error('runCode connection closed before the code finished', { cause: error });
+    }
     execResult = error.result;
   }
 

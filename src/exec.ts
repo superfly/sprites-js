@@ -396,7 +396,8 @@ export async function execFile(
     if (!settler.isSettled()) {
       cmd.start().then(() => {
         if (options.input !== undefined && !settler.isSettled()) {
-          cmd.stdin.end(toBuffer(options.input));
+          for (const chunk of inputChunks(options.input)) cmd.stdin.write(chunk);
+          cmd.stdin.end();
         }
       }).catch(settler.reject);
     }
@@ -635,7 +636,9 @@ async function execFileViaControl(
 
       // Send any input, then stdin EOF
       try {
-        if (options.input !== undefined) op.write(toBuffer(options.input));
+        if (options.input !== undefined) {
+          for (const chunk of inputChunks(options.input)) op.write(chunk);
+        }
         op.sendEOF();
       } catch (error) {
         cc.close();
@@ -678,8 +681,16 @@ async function execFileViaControl(
   }
 }
 
-function toBuffer(input: string | Buffer): Buffer {
-  return typeof input === 'string' ? Buffer.from(input) : input;
+/** Stdin frames are capped at 64KB so large input doesn't become one huge WebSocket message. */
+const INPUT_CHUNK_SIZE = 64 * 1024;
+
+function inputChunks(input: string | Buffer): Buffer[] {
+  const data = typeof input === 'string' ? Buffer.from(input) : input;
+  const chunks: Buffer[] = [];
+  for (let offset = 0; offset < data.length; offset += INPUT_CHUNK_SIZE) {
+    chunks.push(data.subarray(offset, offset + INPUT_CHUNK_SIZE));
+  }
+  return chunks;
 }
 
 function validateExecCancellationOptions(options: ExecOptions): void {
