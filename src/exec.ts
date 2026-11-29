@@ -394,7 +394,11 @@ export async function execFile(
     removeCancellation = cancellation.cleanup;
     cancellation.start();
     if (!settler.isSettled()) {
-      cmd.start().catch(settler.reject);
+      cmd.start().then(() => {
+        if (options.input !== undefined && !settler.isSettled()) {
+          cmd.stdin.end(toBuffer(options.input));
+        }
+      }).catch(settler.reject);
     }
   });
 }
@@ -629,8 +633,9 @@ async function execFileViaControl(
         settler.reject(error);
       });
 
-      // Send stdin EOF since we're not providing input
+      // Send any input, then stdin EOF
       try {
+        if (options.input !== undefined) op.write(toBuffer(options.input));
         op.sendEOF();
       } catch (error) {
         cc.close();
@@ -673,7 +678,14 @@ async function execFileViaControl(
   }
 }
 
+function toBuffer(input: string | Buffer): Buffer {
+  return typeof input === 'string' ? Buffer.from(input) : input;
+}
+
 function validateExecCancellationOptions(options: ExecOptions): void {
+  if (options.input !== undefined && options.tty) {
+    throw new TypeError('input is not supported with tty');
+  }
   if (
     options.timeout !== undefined &&
     (!Number.isFinite(options.timeout) || options.timeout < 0)

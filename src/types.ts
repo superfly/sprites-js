@@ -74,6 +74,8 @@ export interface ExecOptions extends SpawnOptions {
   signal?: AbortSignal;
   /** Abort command execution after this many milliseconds. 0 disables the timeout. */
   timeout?: number;
+  /** Bytes written to stdin, followed by EOF. Not supported with `tty`. */
+  input?: string | Buffer;
 }
 
 /**
@@ -983,4 +985,47 @@ export interface FsErrorResponse {
   error: string;
   code?: string;
   path?: string;
+}
+
+/** Languages supported by `Sprite.runCode()`. */
+export type RunCodeLanguage = 'python' | 'javascript' | 'bash';
+
+/** Options for `Sprite.runCode()`. */
+export interface RunCodeOptions {
+  /** Working directory for the code */
+  cwd?: string;
+  /** Environment variables as key-value pairs */
+  env?: Record<string, string>;
+  /** Maximum buffer size for stdout and stderr (default: 10MB) */
+  maxBuffer?: number;
+  /** Abort the run. */
+  signal?: AbortSignal;
+  /** Abort the run after this many milliseconds. 0 disables the timeout. */
+  timeout?: number;
+}
+
+/** An exception raised by the code passed to `Sprite.runCode()`. */
+export interface RunCodeError {
+  /** Exception class name, for example `ZeroDivisionError` or `TypeError` */
+  name: string;
+  /** Exception message */
+  value: string;
+}
+
+/** Result from `Sprite.runCode()`. */
+export interface RunCodeResult {
+  /** Standard output written by the code */
+  stdout: string;
+  /** Standard error written by the code, including any traceback */
+  stderr: string;
+  /**
+   * The value of the last expression, as Python `repr()` or Node `util.inspect()` text.
+   * Undefined when the code ends in a statement, the value is `None`/`undefined`,
+   * the code raised, or the language is bash.
+   */
+  result?: string;
+  /** The exception the code raised, if any (python and javascript) */
+  error?: RunCodeError;
+  /** Exit code of the interpreter */
+  exitCode: number;
 }

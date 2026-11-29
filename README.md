@@ -87,6 +87,9 @@ exec(command: string, options?: ExecOptions): Promise<ExecResult>
 
 // Promise-based with separate args (mirrors child_process.execFile)
 execFile(file: string, args?: string[], options?: ExecOptions): Promise<ExecResult>
+
+// Run a snippet of Python, JavaScript or bash and get its last value back
+runCode(code: string, language?: 'python' | 'javascript' | 'bash', options?: RunCodeOptions): Promise<RunCodeResult>
 ```
 
 **Session Methods:**
@@ -165,6 +168,7 @@ Extends SpawnOptions with:
 - `maxBuffer?: number` - Maximum buffer size (default: 10MB)
 - `signal?: AbortSignal` - Abort execution and close its WebSocket
 - `timeout?: number` - Abort execution after this many milliseconds (`0` disables the timeout)
+- `input?: string | Buffer` - Bytes written to stdin, followed by EOF (not with `tty`)
 
 ## Examples
 
@@ -185,6 +189,35 @@ console.log(stdout);
 WebSocket commands may remain quiet for extended periods; the SDK waits for the
 server to report command completion instead of treating a lack of output as a
 connection failure.
+
+### Running Code
+
+`runCode` runs a snippet with `python3` (the default), `node` or `bash` on the
+Sprite and returns its output and the value of its last expression, the way a
+REPL or notebook cell does. The code is sent over stdin, so it can be any size.
+
+```typescript
+const run = await sprite.runCode('import math\nprint("computing")\nmath.sqrt(2)');
+run.stdout;   // 'computing\n'
+run.result;   // '1.4142135623730951'
+run.exitCode; // 0
+
+const js = await sprite.runCode('const xs = [1, 2, 3]; xs.map(x => x * 2)', 'javascript');
+js.result;    // '[ 2, 4, 6 ]'
+```
+
+`result` is the Python `repr()` or Node `util.inspect()` text of the last
+expression. It is undefined when the code ends in a statement, the value is
+`None` or `undefined`, or the language is bash. In JavaScript a returned promise
+is awaited, so wrap `await` in an async function: `(async () => { ... })()`.
+
+Code that raises or exits non-zero resolves rather than rejects, with `error`
+(`{ name, value }`), the traceback in `stderr` and the interpreter's `exitCode`.
+Timeouts, aborts and connection failures still reject. `RunCodeOptions` takes
+`cwd`, `env`, `timeout`, `signal` and `maxBuffer`.
+
+Each call starts a new interpreter, so variables don't carry over between calls.
+Files written to the Sprite do.
 
 ### TTY Mode
 

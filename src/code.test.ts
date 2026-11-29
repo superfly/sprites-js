@@ -1,0 +1,218 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { afterEach, describe, it } from 'node:test';
+import { SpritesClient } from './client.js';
+import { JAVASCRIPT_DRIVER, PYTHON_DRIVER, parseRunCodeOutput } from './code.js';
+import { StreamID } from './types.js';
+
+const originalWebSocket = globalThis.WebSocket;
+
+type Listener = (event: any) => void;
+
+class MockWebSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  static instances: MockWebSocket[] = [];
+
+  readonly url: string;
+  readyState = MockWebSocket.CONNECTING;
+  binaryType = 'blob';
+  sent: unknown[] = [];
+  private listeners = new Map<string, Set<Listener>>();
+
+  constructor(url: string | URL) {
+    this.url = url.toString();
+    MockWebSocket.instances.push(this);
+    queueMicrotask(() => {
+      this.readyState = MockWebSocket.OPEN;
+      this.dispatch('open', {});
+    });
+  }
+
+  addEventListener(type: string, listener: Listener): void {
+    const listeners = this.listeners.get(type) ?? new Set();
+    listeners.add(listener);
+    this.listeners.set(type, listeners);
+  }
+
+  removeEventListener(type: string, listener: Listener): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  send(data: unknown): void {
+    this.sent.push(data);
+  }
+
+  close(code = 1000, reason = ''): void {
+    if (this.readyState === MockWebSocket.CLOSED) return;
+    this.readyState = MockWebSocket.CLOSED;
+    this.dispatch('close', { code, reason });
+  }
+
+  dispatch(type: string, event: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
+  }
+}
+
+afterEach(() => {
+  globalThis.WebSocket = originalWebSocket;
+});
+
+function frame(stream: StreamID, data: string | number[]): ArrayBuffer {
+  const bytes = typeof data === 'string' ? [...Buffer.from(data)] : data;
+  return Uint8Array.from([stream, ...bytes]).buffer;
+}
+
+function marker(nonce: string, payload: unknown): string {
+  return `\x1f${nonce}\x1f${JSON.stringify(payload)}\x1e${nonce}\x1e`;
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+}
+
+describe('parseRunCodeOutput', () => {
+  it('strips the marker and keeps output on both sides of it', () => {
+    const out = `before\n${marker('n1', { result: '2', error: null })}late\n`;
+    assert.deepEqual(parseRunCodeOutput(out, 'n1'), { stdout: 'before\nlate\n', result: '2' });
+  });
+
+  it('returns the error and ignores a marker with another nonce', () => {
+    const forged = marker('other', { result: 'forged', error: null });
+    const out = forged + marker('n1', { result: null, error: { name: 'ValueError', value: 'bad' } });
+    assert.deepEqual(parseRunCodeOutput(out, 'n1'), {
+      stdout: forged,
+      error: { name: 'ValueError', value: 'bad' },
+    });
+  });
+
+  it('leaves stdout alone when the marker is missing or malformed', () => {
+    assert.deepEqual(parseRunCodeOutput('plain', 'n1'), { stdout: 'plain' });
+    assert.deepEqual(parseRunCodeOutput('\x1fn1\x1f{not json\x1en1\x1e', 'n1'), {
+      stdout: '\x1fn1\x1f{not json\x1en1\x1e',
+    });
+  });
+});
+
+describe('Sprite.runCode', () => {
+  it('sends the code over stdin and returns stdout, stderr and the result', async () => {
+    MockWebSocket.instances = [];
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+    const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+
+    const run = sprite.runCode('print("hi")\n1 + 1', 'python', { cwd: '/app', env: { A: 'b' } });
+    await settle();
+    const ws = MockWebSocket.instances[0];
+    const url = new URL(ws.url);
+    assert.deepEqual(url.searchParams.getAll('cmd').slice(0, 2), ['python3', '-c']);
+    assert.equal(url.searchParams.get('dir'), '/app');
+    const env = url.searchParams.getAll('env');
+    assert.ok(env.includes('A=b'));
+    const nonce = env.find(value => value.startsWith('SPRITES_RUN_CODE_NONCE='))!.split('=')[1];
+    assert.ok(nonce);
+
+    const sent = ws.sent.filter((value): value is Buffer => Buffer.isBuffer(value));
+    assert.equal(sent[0][0], StreamID.Stdin);
+    assert.equal(sent[0].subarray(1).toString(), 'print("hi")\n1 + 1');
+    assert.deepEqual([...sent[1]], [StreamID.StdinEOF]);
+
+    ws.dispatch('message', { data: frame(StreamID.Stdout, `hi\n${marker(nonce, { result: '2', error: null })}`) });
+    ws.dispatch('message', { data: frame(StreamID.Stderr, 'warning\n') });
+    ws.dispatch('message', { data: frame(StreamID.Exit, [0]) });
+    assert.deepEqual(await run, { stdout: 'hi\n', stderr: 'warning\n', result: '2', exitCode: 0 });
+  });
+
+  it('resolves rather than rejects when the code raises', async () => {
+    MockWebSocket.instances = [];
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+    const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+
+    const run = sprite.runCode('null.x', 'javascript');
+    await settle();
+    const ws = MockWebSocket.instances[0];
+    assert.deepEqual(new URL(ws.url).searchParams.getAll('cmd').slice(0, 2), ['node', '-e']);
+    const nonce = new URL(ws.url).searchParams.getAll('env')
+      .find(value => value.startsWith('SPRITES_RUN_CODE_NONCE='))!.split('=')[1];
+    const error = { name: 'TypeError', value: 'Cannot read properties of null' };
+    ws.dispatch('message', { data: frame(StreamID.Stderr, 'TypeError: ...\n') });
+    ws.dispatch('message', { data: frame(StreamID.Stdout, marker(nonce, { result: null, error })) });
+    ws.dispatch('message', { data: frame(StreamID.Exit, [1]) });
+    assert.deepEqual(await run, { stdout: '', stderr: 'TypeError: ...\n', error, exitCode: 1 });
+  });
+
+  it('runs bash without a marker and reports its exit code', async () => {
+    MockWebSocket.instances = [];
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+    const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+
+    const run = sprite.runCode('echo hi; exit 4', 'bash');
+    await settle();
+    const ws = MockWebSocket.instances[0];
+    assert.equal(new URL(ws.url).searchParams.get('path'), 'bash');
+    ws.dispatch('message', { data: frame(StreamID.Stdout, 'hi\n') });
+    ws.dispatch('message', { data: frame(StreamID.Exit, [4]) });
+    assert.deepEqual(await run, { stdout: 'hi\n', stderr: '', exitCode: 4 });
+  });
+
+  it('rejects an unsupported language before connecting', async () => {
+    MockWebSocket.instances = [];
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+    const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+    await assert.rejects(() => sprite.runCode('puts 1', 'ruby' as any), TypeError);
+    assert.equal(MockWebSocket.instances.length, 0);
+  });
+});
+
+function hasInterpreter(bin: string): boolean {
+  return spawnSync(bin, ['--version']).status === 0;
+}
+
+function runDriver(bin: string, flag: string, driver: string, code: string) {
+  const nonce = 'test-nonce';
+  const child = spawnSync(bin, [flag, driver], {
+    input: code,
+    env: { ...process.env, SPRITES_RUN_CODE_NONCE: nonce },
+    encoding: 'utf8',
+  });
+  return { exitCode: child.status, stderr: child.stderr, ...parseRunCodeOutput(child.stdout, nonce) };
+}
+
+describe('runCode drivers', () => {
+  const python = hasInterpreter('python3');
+
+  it('python: returns the last expression and keeps prints', { skip: !python && 'python3 not installed' }, () => {
+    const run = runDriver('python3', '-c', PYTHON_DRIVER, 'import math\nprint("hi", end="")\nmath.sqrt(4)');
+    assert.deepEqual(run, { exitCode: 0, stderr: '', stdout: 'hi', result: '2.0' });
+  });
+
+  it('python: reports an exception with a traceback that hides the driver', { skip: !python && 'python3 not installed' }, () => {
+    const run = runDriver('python3', '-c', PYTHON_DRIVER, 'x = 1\n1/0');
+    assert.equal(run.exitCode, 1);
+    assert.deepEqual(run.error, { name: 'ZeroDivisionError', value: 'division by zero' });
+    assert.match(run.stderr, /File "<code>", line 2/);
+    assert.doesNotMatch(run.stderr, /_globals|exec\(compile/);
+  });
+
+  it('python: no result for a statement, and sys.exit keeps its code', { skip: !python && 'python3 not installed' }, () => {
+    assert.deepEqual(runDriver('python3', '-c', PYTHON_DRIVER, 'x = 1'), { exitCode: 0, stderr: '', stdout: '' });
+    assert.equal(runDriver('python3', '-c', PYTHON_DRIVER, 'import sys\nsys.exit(3)').exitCode, 3);
+  });
+
+  it('javascript: returns the completion value and awaits a promise', () => {
+    assert.deepEqual(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'console.log("hi"); 1 + 1'), {
+      exitCode: 0, stderr: '', stdout: 'hi\n', result: '2',
+    });
+    assert.equal(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'Promise.resolve({ a: 1 })').result, '{ a: 1 }');
+    assert.equal(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'require("node:path").sep.length').result, '1');
+  });
+
+  it('javascript: reports a thrown error', () => {
+    const run = runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'null.x');
+    assert.equal(run.exitCode, 1);
+    assert.equal(run.error?.name, 'TypeError');
+    assert.match(run.stderr, /<code>:1/);
+    assert.doesNotMatch(run.stderr, /node:events/);
+  });
+});

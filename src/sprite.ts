@@ -5,6 +5,7 @@
 import { SpritesClient } from './client.js';
 import { authHeaders } from './client-signals.js';
 import { SpriteCommand, SessionKillStream, spawn, exec, execFile, execFileHTTP, killSession } from './exec.js';
+import { runCode } from './code.js';
 import { CheckpointStream, RestoreStream } from './checkpoint.js';
 import { ProxySession, proxyPort, proxyPorts } from './proxy.js';
 import {
@@ -49,6 +50,9 @@ import type {
   HTTPExecOptions,
   PrivilegesPolicy,
   ResourcesPolicy,
+  RunCodeLanguage,
+  RunCodeOptions,
+  RunCodeResult,
 } from './types.js';
 import { PortWatcher } from './watch.js';
 
@@ -107,6 +111,25 @@ export class Sprite {
   /** Execute a non-TTY command over HTTP without a WebSocket. */
   async execFileHTTP(file: string, args: string[] = [], options: HTTPExecOptions = {}): Promise<ExecResult> {
     return execFileHTTP(this, file, args, options);
+  }
+
+  /**
+   * Run a snippet of code and return its stdout, stderr and the value of its last expression.
+   *
+   * Code that raises or exits non-zero resolves with `error` and `exitCode` set rather than
+   * rejecting. Timeouts, aborts and connection failures still reject.
+   *
+   * @param code - Source code, sent to the interpreter over stdin
+   * @param language - `python` (python3, the default), `javascript` (node) or `bash`
+   *
+   * @example
+   * ```typescript
+   * const run = await sprite.runCode('import math\nmath.sqrt(2)');
+   * run.result; // '1.4142135623730951'
+   * ```
+   */
+  async runCode(code: string, language: RunCodeLanguage = 'python', options: RunCodeOptions = {}): Promise<RunCodeResult> {
+    return runCode(this, code, language, options);
   }
 
   /**
