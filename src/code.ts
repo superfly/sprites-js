@@ -19,6 +19,7 @@ const NONCE_ENV = 'SPRITES_RUN_CODE_NONCE';
 export const PYTHON_DRIVER = String.raw`
 import ast, json, linecache, os, sys, traceback, types
 _nonce = os.environ.pop("${NONCE_ENV}", "")
+_pid = os.getpid()
 _src = sys.stdin.read()
 linecache.cache["<code>"] = (len(_src), None, _src.splitlines(True), "<code>")
 _main = types.ModuleType("__main__")
@@ -36,17 +37,29 @@ try:
         _value = eval(compile(_last, "<code>", "eval"), _globals)
         if _value is not None:
             _out["result"] = repr(_value)
-except Exception as _e:
+except SystemExit:
+    raise
+except BaseException as _e:
     _tb = _e.__traceback__
     while _tb is not None and _tb.tb_frame.f_code.co_filename != "<code>":
         _tb = _tb.tb_next
-    traceback.print_exception(type(_e), _e, _tb)
-    _out["error"] = {"name": type(_e).__name__, "value": str(_e)}
+    try:
+        traceback.print_exception(type(_e), _e, _tb)
+    except BaseException:
+        sys.stderr.write(type(_e).__name__ + ": <exception could not be printed>\n")
+    try:
+        _message = str(_e)
+    except BaseException:
+        _message = "<exception str() failed>"
+    _out["error"] = {"name": type(_e).__name__, "value": _message}
 for _stream in (sys.stdout, sys.stderr, sys.__stdout__):
     try:
         _stream.flush()
     except Exception:
         pass
+# A process the code forked only reports through its parent.
+if os.getpid() != _pid:
+    os._exit(1 if _out["error"] else 0)
 # Write to fd 1 directly, in case the code replaced or closed sys.stdout.
 _data = ("\x1f" + _nonce + "\x1f" + json.dumps(_out) + "\x1e" + _nonce + "\x1e").encode()
 while _data:
@@ -72,7 +85,21 @@ process.emitWarning = function (warning, ...rest) {
 };
 const nonce = process.env.${NONCE_ENV} || '';
 delete process.env.${NONCE_ENV};
+const describe = (e) => {
+  let name = 'Error';
+  let value;
+  try { if (e && e.name) name = String(e.name); } catch {}
+  try { value = e && e.message !== undefined ? String(e.message) : String(e); } catch { value = '<message could not be read>'; }
+  return { name, value };
+};
+const report = (e) => {
+  let stack;
+  try { stack = e && e.stack ? String(e.stack) : String(e); } catch { stack = describe(e).name + ': <error could not be printed>'; }
+  const lines = stack.split('\n').filter((line) => !/^\s+at (?:.*\[eval\]|.*\(node:|node:)/.test(line));
+  process.stderr.write(lines.join('\n') + '\n');
+};
 let written = false;
+let pending = null;
 const finish = (out) => {
   if (written) return;
   written = true;
@@ -84,6 +111,16 @@ process.on('beforeExit', () => {
   process.exitCode = 1;
   finish({ result: null, error: { name: 'Error', value: 'The returned promise never settled' } });
 });
+// A throw from a timer or an unhandled rejection ends the run, as it would in node.
+const onUncaught = (e) => {
+  report(e);
+  const out = pending || { result: null, error: null };
+  if (!out.error) out.error = describe(e);
+  finish(out);
+  process.exit(1);
+};
+process.on('uncaughtException', onUncaught);
+process.on('unhandledRejection', onUncaught);
 const chunks = [];
 process.stdin.on('data', (chunk) => chunks.push(chunk));
 process.stdin.on('end', async () => {
@@ -103,15 +140,13 @@ process.stdin.on('end', async () => {
     if (value !== null && typeof value === 'object' && typeof value.then === 'function') value = await value;
     if (value !== undefined) out.result = util.inspect(value);
   } catch (e) {
-    const stack = e && e.stack ? String(e.stack) : String(e);
-    const lines = stack.split('\n').filter((line) => !/^\s+at (?:.*\[eval\]|.*\(node:|node:)/.test(line));
-    process.stderr.write(lines.join('\n') + '\n');
-    out.error = {
-      name: e && e.name ? String(e.name) : 'Error',
-      value: e && e.message !== undefined ? String(e.message) : String(e),
-    };
+    report(e);
+    out.error = describe(e);
     process.exitCode = 1;
   }
+  // Let rejections the code left unhandled surface before reporting.
+  pending = out;
+  await new Promise((resolve) => setImmediate(resolve));
   finish(out);
 });
 })();
@@ -122,11 +157,14 @@ process.stdin.on('end', async () => {
  * commands in it that read stdin see EOF. The script runs only if it was written in
  * full. The file is opened on fd 3 and removed before bash replaces this shell, so
  * signals go straight to the script and no file is left behind, even after KILL.
+ * Inside the script, $0 is /dev/fd/3.
  */
 export const BASH_DRIVER = [
   'f=$(mktemp) || { echo "runCode: could not create a temp file for the script" >&2; exit 125; }',
   'trap \'rm -f "$f"\' EXIT',
-  'cat > "$f" || { echo "runCode: could not write the script to $f" >&2; exit 125; }',
+  // The script's first command closes fd 3, so commands it starts don't inherit it. It
+  // shares the first line, so line numbers in bash errors still match the code.
+  '{ printf "exec 3<&- ;"; cat; } > "$f" || { echo "runCode: could not write the script to $f" >&2; exit 125; }',
   'exec 3< "$f"',
   'rm -f "$f"',
   'trap - EXIT',

@@ -309,6 +309,10 @@ export async function execFile(
   if (options.signal?.aborted) {
     throw abortError();
   }
+  // Copy input now: it is written after the connection opens, and the caller may reuse the Buffer.
+  if (Buffer.isBuffer(options.input)) {
+    options = { ...options, input: Buffer.from(options.input) };
+  }
 
   // Use control mode if enabled and not attaching to a session
   if (!options.sessionId && sprite.useControlMode()) {
@@ -694,8 +698,8 @@ function inputChunks(input: string | Buffer): Buffer[] {
 }
 
 function validateExecCancellationOptions(options: ExecOptions): void {
-  if (options.input !== undefined && options.tty) {
-    throw new TypeError('input is not supported with tty');
+  if (options.input !== undefined && (options.tty || options.sessionId)) {
+    throw new TypeError('input is not supported with tty or sessionId');
   }
   if (
     options.timeout !== undefined &&

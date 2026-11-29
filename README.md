@@ -216,6 +216,10 @@ Code that raises or exits non-zero resolves rather than rejects, with `error`
 Timeouts, aborts and connection failures still reject. `RunCodeOptions` takes
 `cwd`, `env`, `timeout`, `signal` and `maxBuffer`.
 
+In JavaScript, a throw from a timer or an unhandled rejection also ends the
+run with `error` set, unless the result was already returned; then it shows only
+in `stderr` and `exitCode`. In bash, `$0` is `/dev/fd/3`.
+
 Each call starts a new interpreter, so variables don't carry over between calls.
 Files written to the Sprite do.
 

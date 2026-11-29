@@ -325,6 +325,17 @@ describe('SpriteCommand and Sprite execution interfaces', () => {
     assert.equal((await controlled).exitCode, 0);
 
     await assert.rejects(() => client.sprite('demo').execFile('cat', [], { input: 'x', tty: true }), /tty/);
+    await assert.rejects(() => client.sprite('demo').execFile('cat', [], { input: 'x', sessionId: 's1' }), /sessionId/);
+
+    const reused = Buffer.from('data');
+    const copied = client.sprite('demo').execFile('cat', [], { input: reused });
+    reused.fill(0);
+    await new Promise(resolve => setImmediate(resolve));
+    const copiedWs = MockWebSocket.instances.at(-1)!;
+    const copiedFrames = copiedWs.sent.filter((value): value is Buffer => Buffer.isBuffer(value));
+    assert.equal(copiedFrames[0].subarray(1).toString(), 'data');
+    copiedWs.dispatch('message', { data: binary(StreamID.Exit, 0) });
+    await copied;
 
     const large = client.sprite('demo').execFile('cat', [], { input: Buffer.alloc(150 * 1024, 1) });
     await new Promise(resolve => setImmediate(resolve));

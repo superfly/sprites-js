@@ -219,6 +219,19 @@ describe('runCode drivers', () => {
     assert.equal(pickled.result, "'P'");
   });
 
+  it('python: reports KeyboardInterrupt and exceptions whose str() fails', { skip: !python && 'python3 not installed' }, () => {
+    const interrupted = runDriver('python3', '-c', PYTHON_DRIVER, 'raise KeyboardInterrupt');
+    assert.deepEqual([interrupted.exitCode, interrupted.error?.name], [1, 'KeyboardInterrupt']);
+    assert.doesNotMatch(interrupted.stderr, /<string>/);
+    const unprintable = runDriver('python3', '-c', PYTHON_DRIVER, 'class E(Exception):\n  def __str__(self): raise ValueError()\nraise E()');
+    assert.deepEqual(unprintable.error, { name: 'E', value: '<exception str() failed>' });
+  });
+
+  it('python: a forked child does not write a second marker', { skip: (!python || process.platform === 'win32') && 'needs python3 and fork' }, () => {
+    const run = runDriver('python3', '-c', PYTHON_DRIVER, 'import os, time\npid = os.fork()\nif pid: time.sleep(0.2)\npid > 0');
+    assert.deepEqual([run.stdout, run.result], ['', 'True']);
+  });
+
   it('javascript: returns the completion value and awaits a promise', () => {
     assert.deepEqual(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'console.log("hi"); 1 + 1'), {
       exitCode: 0, stderr: '', stdout: 'hi\n', result: '2',
@@ -257,6 +270,15 @@ describe('runCode drivers', () => {
     assert.deepEqual(run.error, { name: 'Error', value: 'The returned promise never settled' });
   });
 
+  it('javascript: reports an unhandled rejection and an unreadable message', () => {
+    const rejected = runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'let p = Promise.reject(new Error("x")); 1');
+    assert.deepEqual([rejected.exitCode, rejected.error], [1, { name: 'Error', value: 'x' }]);
+    assert.doesNotMatch(rejected.stderr, /node:|\[eval\]/);
+    const unreadable = runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER,
+      'const e = new Error("m"); Object.defineProperty(e, "message", { get() { throw 1 } }); throw e');
+    assert.deepEqual(unreadable.error, { name: 'Error', value: '<message could not be read>' });
+  });
+
   it('javascript: keeps the error message line when it mentions node:', () => {
     const run = runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'throw new Error("cannot reach node: down")');
     assert.match(run.stderr, /Error: cannot reach node: down/);
@@ -276,6 +298,12 @@ describe('runCode bash driver', { skip: process.platform === 'win32' && 'needs /
   it('runs the staged script with stdin at EOF and keeps its exit code', () => {
     const child = spawnSync('bash', ['-c', BASH_DRIVER], { input: 'read x || echo eof; exit 4', encoding: 'utf8' });
     assert.deepEqual([child.stdout, child.status], ['eof\n', 4]);
+  });
+
+  it('closes fd 3 and keeps line numbers', () => {
+    const child = spawnSync('bash', ['-c', BASH_DRIVER], { input: 'true\ncat <&3\nbad_cmd_xyz', encoding: 'utf8' });
+    assert.match(child.stderr, /line 2: 3: Bad file descriptor/);
+    assert.match(child.stderr, /line 3: bad_cmd_xyz/);
   });
 
   it('delivers TERM to the script itself', async () => {
