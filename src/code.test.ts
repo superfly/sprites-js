@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { afterEach, describe, it } from 'node:test';
 import { SpritesClient } from './client.js';
-import { JAVASCRIPT_DRIVER, PYTHON_DRIVER, parseRunCodeOutput } from './code.js';
+import { BASH_DRIVER, JAVASCRIPT_DRIVER, PYTHON_DRIVER, parseRunCodeOutput } from './code.js';
+import { spawn } from 'node:child_process';
 import { StreamID } from './types.js';
 
 const originalWebSocket = globalThis.WebSocket;
@@ -240,6 +241,22 @@ describe('runCode drivers', () => {
     assert.equal(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'process.stdout.write = () => true; 7').result, '7');
   });
 
+  it('javascript: driver names stay out of the code scope', () => {
+    assert.equal(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, "const util = require('node:util'); util.format('%d', 1)").result, "'1'");
+    assert.equal(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'const vm = 1, nonce = 2; typeof chunks').result, "'undefined'");
+  });
+
+  it('javascript: wraps only input that is one {...} in parentheses', () => {
+    assert.equal(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, '{}\n[1, 2].length').result, '2');
+    assert.equal(runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, '{a: 1,\n b: [2]}').result, '{ a: 1, b: [ 2 ] }');
+  });
+
+  it('javascript: reports a returned promise that never settles', () => {
+    const run = runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'new Promise(() => {})');
+    assert.equal(run.exitCode, 1);
+    assert.deepEqual(run.error, { name: 'Error', value: 'The returned promise never settled' });
+  });
+
   it('javascript: keeps the error message line when it mentions node:', () => {
     const run = runDriver(process.execPath, '-e', JAVASCRIPT_DRIVER, 'throw new Error("cannot reach node: down")');
     assert.match(run.stderr, /Error: cannot reach node: down/);
@@ -252,5 +269,26 @@ describe('runCode drivers', () => {
     assert.equal(run.error?.name, 'TypeError');
     assert.match(run.stderr, /<code>:1/);
     assert.doesNotMatch(run.stderr, /node:events/);
+  });
+});
+
+describe('runCode bash driver', { skip: process.platform === 'win32' && 'needs /dev/fd' }, () => {
+  it('runs the staged script with stdin at EOF and keeps its exit code', () => {
+    const child = spawnSync('bash', ['-c', BASH_DRIVER], { input: 'read x || echo eof; exit 4', encoding: 'utf8' });
+    assert.deepEqual([child.stdout, child.status], ['eof\n', 4]);
+  });
+
+  it('delivers TERM to the script itself', async () => {
+    const child = spawn('bash', ['-c', BASH_DRIVER]);
+    child.stdin.end('echo start; sleep 5; echo still-ran');
+    let stdout = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    await new Promise(resolve => child.stdout.once('data', resolve));
+    const started = Date.now();
+    child.kill('SIGTERM');
+    const signal = await new Promise(resolve => child.on('exit', (_code, sig) => resolve(sig)));
+    assert.equal(signal, 'SIGTERM');
+    assert.ok(Date.now() - started < 2000, 'the script should stop without waiting for sleep');
+    assert.doesNotMatch(stdout, /still-ran/);
   });
 });

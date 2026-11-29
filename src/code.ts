@@ -59,6 +59,8 @@ sys.exit(1 if _out["error"] else 0)
  * completion value of the last statement is the result. A promise result is awaited.
  */
 export const JAVASCRIPT_DRIVER = String.raw`
+(() => {
+// Everything here is inside a function, so the code can't see or redeclare these names.
 const vm = require('node:vm');
 const util = require('node:util');
 const writeStdout = process.stdout.write.bind(process.stdout);
@@ -70,6 +72,18 @@ process.emitWarning = function (warning, ...rest) {
 };
 const nonce = process.env.${NONCE_ENV} || '';
 delete process.env.${NONCE_ENV};
+let written = false;
+const finish = (out) => {
+  if (written) return;
+  written = true;
+  writeStdout('\x1f' + nonce + '\x1f' + JSON.stringify(out) + '\x1e' + nonce + '\x1e');
+};
+// The event loop emptied while a returned promise was still pending.
+process.on('beforeExit', () => {
+  if (written) return;
+  process.exitCode = 1;
+  finish({ result: null, error: { name: 'Error', value: 'The returned promise never settled' } });
+});
 const chunks = [];
 process.stdin.on('data', (chunk) => chunks.push(chunk));
 process.stdin.on('end', async () => {
@@ -77,13 +91,14 @@ process.stdin.on('end', async () => {
   try {
     globalThis.require = require;
     let source = Buffer.concat(chunks).toString('utf8');
-    // Like the REPL, read a leading { as an object literal when that parses.
-    if (/^\s*\{/.test(source) && !/;\s*$/.test(source)) {
+    // Like the REPL, read input that is one {...} as an object literal, when that parses.
+    if (/^\s*\{/.test(source) && /\}\s*$/.test(source)) {
       try { new vm.Script('(' + source + '\n)'); source = '(' + source + '\n)'; } catch {}
     }
     let value = vm.runInThisContext(source, {
       filename: '<code>',
-      importModuleDynamically: vm.constants && vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+      importModuleDynamically: (vm.constants && vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER) ||
+        ((specifier) => import(specifier)),
     });
     if (value !== null && typeof value === 'object' && typeof value.then === 'function') value = await value;
     if (value !== undefined) out.result = util.inspect(value);
@@ -97,21 +112,25 @@ process.stdin.on('end', async () => {
     };
     process.exitCode = 1;
   }
-  writeStdout('\x1f' + nonce + '\x1f' + JSON.stringify(out) + '\x1e' + nonce + '\x1e');
+  finish(out);
 });
+})();
 `;
 
 /**
  * Stages the script from stdin in a temp file, so its size isn't limited by argv and
  * commands in it that read stdin see EOF. The script runs only if it was written in
- * full, and the file is removed on exit, including after HUP, INT or TERM.
+ * full. The file is opened on fd 3 and removed before bash replaces this shell, so
+ * signals go straight to the script and no file is left behind, even after KILL.
  */
-const BASH_DRIVER = [
-  'f=$(mktemp) || exit 125',
+export const BASH_DRIVER = [
+  'f=$(mktemp) || { echo "runCode: could not create a temp file for the script" >&2; exit 125; }',
   'trap \'rm -f "$f"\' EXIT',
-  "trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM",
-  'cat > "$f" || exit 125',
-  'bash "$f"',
+  'cat > "$f" || { echo "runCode: could not write the script to $f" >&2; exit 125; }',
+  'exec 3< "$f"',
+  'rm -f "$f"',
+  'trap - EXIT',
+  'exec bash /dev/fd/3',
 ].join('\n');
 
 function interpreter(language: RunCodeLanguage): [string, string[]] {
