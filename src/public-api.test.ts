@@ -302,6 +302,50 @@ describe('SpriteCommand and Sprite execution interfaces', () => {
     assert.deepEqual(await nextExecution, { stdout: 'hi\n', stderr: '', exitCode: 0 });
   });
 
+  it('writes input to stdin before EOF over WebSocket and control connections', async () => {
+    installWebSocket();
+    const client = new SpritesClient('token', { baseURL: 'https://example.test' });
+    const direct = client.sprite('demo').execFile('cat', [], { input: 'hello' });
+    await new Promise(resolve => setImmediate(resolve));
+    const ws = MockWebSocket.instances[0];
+    const wsSent = ws.sent.filter((value): value is Buffer => Buffer.isBuffer(value));
+    assert.deepEqual(wsSent.map(value => [...value]), [[StreamID.Stdin, ...Buffer.from('hello')], [StreamID.StdinEOF]]);
+    ws.dispatch('message', { data: binary(StreamID.Exit, 0) });
+    assert.equal((await direct).exitCode, 0);
+
+    const controlled = new SpritesClient('token', {
+      baseURL: 'https://example.test', controlMode: true,
+    }).sprite('demo').execFile('cat', [], { input: Buffer.from('hi') });
+    await new Promise(resolve => setImmediate(resolve));
+    const control = MockWebSocket.instances[1];
+    assert.match(control.url, /\/control$/);
+    const controlSent = control.sent.filter((value): value is Buffer => Buffer.isBuffer(value));
+    assert.deepEqual(controlSent.map(value => [...value]), [[StreamID.Stdin, ...Buffer.from('hi')], [StreamID.StdinEOF]]);
+    control.dispatch('message', { data: 'control:{"type":"op.complete","args":{"exitCode":0}}' });
+    assert.equal((await controlled).exitCode, 0);
+
+    await assert.rejects(() => client.sprite('demo').execFile('cat', [], { input: 'x', tty: true }), /tty/);
+    await assert.rejects(() => client.sprite('demo').execFile('cat', [], { input: 'x', sessionId: 's1' }), /sessionId/);
+
+    const reused = Buffer.from('data');
+    const copied = client.sprite('demo').execFile('cat', [], { input: reused });
+    reused.fill(0);
+    await new Promise(resolve => setImmediate(resolve));
+    const copiedWs = MockWebSocket.instances.at(-1)!;
+    const copiedFrames = copiedWs.sent.filter((value): value is Buffer => Buffer.isBuffer(value));
+    assert.equal(copiedFrames[0].subarray(1).toString(), 'data');
+    copiedWs.dispatch('message', { data: binary(StreamID.Exit, 0) });
+    await copied;
+
+    const large = client.sprite('demo').execFile('cat', [], { input: Buffer.alloc(150 * 1024, 1) });
+    await new Promise(resolve => setImmediate(resolve));
+    const largeWs = MockWebSocket.instances.at(-1)!;
+    const frames = largeWs.sent.filter((value): value is Buffer => Buffer.isBuffer(value));
+    assert.deepEqual(frames.map(value => value.length - 1), [64 * 1024, 64 * 1024, 22 * 1024, 0]);
+    largeWs.dispatch('message', { data: binary(StreamID.Exit, 0) });
+    assert.equal((await large).exitCode, 0);
+  });
+
   it('does not retry a timed-out control operation', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     installWebSocket();

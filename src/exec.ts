@@ -309,6 +309,10 @@ export async function execFile(
   if (options.signal?.aborted) {
     throw abortError();
   }
+  // Copy input now: it is written after the connection opens, and the caller may reuse the Buffer.
+  if (Buffer.isBuffer(options.input)) {
+    options = { ...options, input: Buffer.from(options.input) };
+  }
 
   // Use control mode if enabled and not attaching to a session
   if (!options.sessionId && sprite.useControlMode()) {
@@ -394,7 +398,12 @@ export async function execFile(
     removeCancellation = cancellation.cleanup;
     cancellation.start();
     if (!settler.isSettled()) {
-      cmd.start().catch(settler.reject);
+      cmd.start().then(() => {
+        if (options.input !== undefined && !settler.isSettled()) {
+          for (const chunk of inputChunks(options.input)) cmd.stdin.write(chunk);
+          cmd.stdin.end();
+        }
+      }).catch(settler.reject);
     }
   });
 }
@@ -629,8 +638,11 @@ async function execFileViaControl(
         settler.reject(error);
       });
 
-      // Send stdin EOF since we're not providing input
+      // Send any input, then stdin EOF
       try {
+        if (options.input !== undefined) {
+          for (const chunk of inputChunks(options.input)) op.write(chunk);
+        }
         op.sendEOF();
       } catch (error) {
         cc.close();
@@ -673,7 +685,22 @@ async function execFileViaControl(
   }
 }
 
+/** Stdin frames are capped at 64KB so large input doesn't become one huge WebSocket message. */
+const INPUT_CHUNK_SIZE = 64 * 1024;
+
+function inputChunks(input: string | Buffer): Buffer[] {
+  const data = typeof input === 'string' ? Buffer.from(input) : input;
+  const chunks: Buffer[] = [];
+  for (let offset = 0; offset < data.length; offset += INPUT_CHUNK_SIZE) {
+    chunks.push(data.subarray(offset, offset + INPUT_CHUNK_SIZE));
+  }
+  return chunks;
+}
+
 function validateExecCancellationOptions(options: ExecOptions): void {
+  if (options.input !== undefined && (options.tty || options.sessionId)) {
+    throw new TypeError('input is not supported with tty or sessionId');
+  }
   if (
     options.timeout !== undefined &&
     (!Number.isFinite(options.timeout) || options.timeout < 0)
