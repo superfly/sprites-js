@@ -75,6 +75,24 @@ describe('Sprite Lifecycle', { skip: skipTests }, () => {
       console.log(`Echo output: "${(stdout as string).trim()}"`);
     });
 
+    it('should run code in each runCode language', async () => {
+      const sprite = client.sprite(spriteName);
+
+      const py = await sprite.runCode('print("hi")\n6 * 7');
+      assert.deepStrictEqual([py.stdout, py.result, py.exitCode], ['hi\n', '42', 0]);
+      const pyError = await sprite.runCode('1/0');
+      assert.strictEqual(pyError.error?.name, 'ZeroDivisionError');
+      assert.strictEqual(pyError.exitCode, 1);
+
+      const js = await sprite.runCode('console.log("hi"); [1, 2].map(x => x * 2)', 'javascript');
+      assert.deepStrictEqual([js.stdout, js.result, js.exitCode], ['hi\n', '[ 2, 4 ]', 0]);
+      const jsError = await sprite.runCode('null.x', 'javascript');
+      assert.strictEqual(jsError.error?.name, 'TypeError');
+
+      const sh = await sprite.runCode('echo hi; exit 3', 'bash');
+      assert.deepStrictEqual([sh.stdout, sh.exitCode], ['hi\n', 3]);
+    });
+
     it('should execute pwd command', async () => {
       const sprite = client.sprite(spriteName);
       const { stdout } = await sprite.exec('pwd');
