@@ -135,6 +135,7 @@ export class ServiceLogStream {
 interface ClientInfo {
   baseURL: string;
   token: string;
+  userAgent?: string;
 }
 
 function servicesURL(client: ClientInfo, spriteName: string, suffix = ''): string {
@@ -184,7 +185,7 @@ export async function listServices(
     servicesURL(client, spriteName),
     {
       method: 'GET',
-      headers: authHeaders(client.token),
+      headers: authHeaders(client),
       signal: AbortSignal.timeout(30000),
     }
   );
@@ -213,7 +214,7 @@ export async function getService(
     servicesURL(client, spriteName, `/${encodeURIComponent(serviceName)}`),
     {
       method: 'GET',
-      headers: authHeaders(client.token),
+      headers: authHeaders(client),
       signal: AbortSignal.timeout(30000),
     }
   );
@@ -251,7 +252,7 @@ export async function createService(
 
   const response = await fetch(url, {
     method: 'PUT',
-    headers: authHeaders(client.token, { 'Content-Type': 'application/json' }),
+    headers: authHeaders(client, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(serviceRequestToAPI(config)),
   });
 
@@ -282,7 +283,7 @@ export async function deleteService(
     servicesURL(client, spriteName, `/${encodeURIComponent(serviceName)}`),
     {
       method: 'DELETE',
-      headers: authHeaders(client.token),
+      headers: authHeaders(client),
       signal: AbortSignal.timeout(30000),
     }
   );
@@ -322,7 +323,7 @@ export async function startService(
 
   const response = await fetch(url, {
     method: 'POST',
-    headers: authHeaders(client.token),
+    headers: authHeaders(client),
   });
 
   if (response.status === 404) {
@@ -357,7 +358,7 @@ export async function stopService(
 
   const response = await fetch(url, {
     method: 'POST',
-    headers: authHeaders(client.token),
+    headers: authHeaders(client),
   });
 
   if (response.status === 404) {
@@ -391,7 +392,7 @@ export async function restartService(
   if (duration) url.searchParams.set('duration', duration);
   const response = await fetch(url, {
     method: 'POST',
-    headers: authHeaders(client.token),
+    headers: authHeaders(client),
   });
   if (!response.ok) {
     const body = await response.text();
@@ -412,7 +413,7 @@ export async function getServiceLogs(
   if (options.duration) url.searchParams.set('duration', options.duration);
   const response = await fetch(url, {
     method: 'GET',
-    headers: authHeaders(client.token),
+    headers: authHeaders(client),
   });
   if (!response.ok) {
     const body = await response.text();
@@ -434,7 +435,7 @@ export async function signalService(
     servicesURL(client, spriteName, '/signal'),
     {
       method: 'POST',
-      headers: authHeaders(client.token, { 'Content-Type': 'application/json' }),
+      headers: authHeaders(client, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ name: serviceName, signal }),
       signal: AbortSignal.timeout(30000),
     }

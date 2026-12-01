@@ -6,8 +6,8 @@
  * client methods in client.ts which use parseAPIError.
  */
 
-import { EventEmitter } from 'node:events';
-import { Writable } from 'node:stream';
+import type { Writable as NodeWritable } from 'node:stream';
+import { EventEmitter, requireNodeBuiltin } from './runtime.js';
 import { StreamID, ControlMessage } from './types.js';
 
 /**
@@ -24,8 +24,8 @@ export class WSCommand extends EventEmitter {
   /** Whether this is attaching to an existing session */
   isAttach: boolean = false;
 
-  readonly stdout: Writable;
-  readonly stderr: Writable;
+  readonly stdout: NodeWritable;
+  readonly stderr: NodeWritable;
 
   constructor(
     private url: string,
@@ -34,6 +34,7 @@ export class WSCommand extends EventEmitter {
   ) {
     super();
     this.tty = tty;
+    const { Writable } = requireNodeBuiltin<typeof import('node:stream')>('node:stream', 'WSCommand');
     this.stdout = new Writable({
       write: () => {}, // No-op, actual writing happens in message handler
     });

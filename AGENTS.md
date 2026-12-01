@@ -29,6 +29,11 @@ asked. `npm run test:integration` or `./run_integration_tests.sh` runs only thos
 - `src/version.ts` is generated from `package.json` by `scripts/write-version.mjs` before every
   build. Don't edit it by hand.
 - `@fly/client-signals` is vendored in `vendor/client-signals` and bundled into the package.
+- The SDK must still load without Node built-ins (Convex, Workers, browsers). Don't add static
+  imports of `node:*` modules: use `import type` for their types, and reach them at run time
+  through `nodeBuiltin()` / `requireNodeBuiltin()` and the `EventEmitter` in `src/runtime.ts`.
+  Code that runs outside Node (REST, filesystem, HTTP exec) must not use `Buffer` or `process`
+  directly; use `src/bytes.ts` and `envVar()`. `src/runtime-portability.test.ts` enforces this.
 - `test-node-cli/` is a separate npm package for a test CLI with its own `package.json`.
 - Releases publish to npm from a `v*.*.*` tag (`.github/workflows/publish.yml`). Don't tag unless
   asked.

@@ -3,7 +3,7 @@
  */
 
 import { Sprite } from './sprite.js';
-import { authHeaders } from './client-signals.js';
+import { authHeaders, validateUserAgent } from './client-signals.js';
 import { parseAPIError } from './types.js';
 import type {
   ClientOptions,
@@ -102,12 +102,15 @@ export class SpritesClient {
   readonly token: string;
   private readonly timeout: number;
   readonly controlMode: boolean;
+  readonly userAgent?: string;
 
   constructor(token: string, options: ClientOptions = {}) {
+    validateUserAgent(options.userAgent);
     this.token = token;
     this.baseURL = (options.baseURL || 'https://api.sprites.dev').replace(/\/+$/, '');
     this.timeout = options.timeout || 30000;
     this.controlMode = options.controlMode === true;
+    this.userAgent = options.userAgent;
   }
 
   /**
@@ -142,7 +145,7 @@ export class SpritesClient {
 
     const response = await this.fetch(`${this.baseURL}/v1/sprites`, {
       method: 'POST',
-      headers: authHeaders(this.token, { 'Content-Type': 'application/json' }),
+      headers: authHeaders(this, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(toAPIRequest(request)),
       signal: AbortSignal.timeout(120000), // 2 minute timeout for creation
     });
@@ -165,7 +168,7 @@ export class SpritesClient {
   async getSprite(name: string): Promise<Sprite> {
     const response = await this.fetch(`${this.baseURL}/v1/sprites/${encodeURIComponent(name)}`, {
       method: 'GET',
-      headers: authHeaders(this.token),
+      headers: authHeaders(this),
       signal: AbortSignal.timeout(this.timeout),
     });
 
@@ -195,7 +198,7 @@ export class SpritesClient {
     const url = `${this.baseURL}/v1/sprites${query ? `?${query}` : ''}`;
     const response = await this.fetch(url, {
       method: 'GET',
-      headers: authHeaders(this.token),
+      headers: authHeaders(this),
       signal: AbortSignal.timeout(this.timeout),
     });
 
@@ -229,7 +232,7 @@ export class SpritesClient {
     const query = params.toString();
     const response = await this.fetch(`${this.baseURL}/v1/sprites${query ? `?${query}` : ''}`, {
       method: 'GET',
-      headers: authHeaders(this.token, { 'Accept': 'application/x-ndjson' }),
+      headers: authHeaders(this, { 'Accept': 'application/x-ndjson' }),
     });
     if (!response.ok) {
       const body = await response.text();
@@ -270,7 +273,7 @@ export class SpritesClient {
   async deleteSprite(name: string): Promise<void> {
     const response = await this.fetch(`${this.baseURL}/v1/sprites/${encodeURIComponent(name)}`, {
       method: 'DELETE',
-      headers: authHeaders(this.token),
+      headers: authHeaders(this),
       signal: AbortSignal.timeout(this.timeout),
     });
 
@@ -289,7 +292,7 @@ export class SpritesClient {
   async upgradeSprite(name: string): Promise<void> {
     const response = await this.fetch(`${this.baseURL}/v1/sprites/${encodeURIComponent(name)}/upgrade`, {
       method: 'POST',
-      headers: authHeaders(this.token),
+      headers: authHeaders(this),
       signal: AbortSignal.timeout(60000),
     });
 
@@ -308,7 +311,7 @@ export class SpritesClient {
       `${this.baseURL}/v1/sprites/${encodeURIComponent(name)}/restart`,
       {
         method: 'POST',
-        headers: authHeaders(this.token),
+        headers: authHeaders(this),
         signal: AbortSignal.timeout(60000),
       }
     );
@@ -326,7 +329,7 @@ export class SpritesClient {
       `${this.baseURL}/v1/sprites/${encodeURIComponent(name)}/check`,
       {
         method: 'GET',
-        headers: authHeaders(this.token),
+        headers: authHeaders(this),
         signal: AbortSignal.timeout(this.timeout),
       }
     );
@@ -358,7 +361,7 @@ export class SpritesClient {
 
     const response = await this.fetch(`${this.baseURL}/v1/sprites/${encodeURIComponent(name)}`, {
       method: 'PUT',
-      headers: authHeaders(this.token, { 'Content-Type': 'application/json' }),
+      headers: authHeaders(this, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(toAPIRequest(options)),
       signal: AbortSignal.timeout(this.timeout),
     });

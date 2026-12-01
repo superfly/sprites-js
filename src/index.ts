@@ -14,6 +14,7 @@ export { ServiceLogStream } from './services.js';
 export { SpriteFilesystem } from './filesystem.js';
 export { ControlConnection, OpConn } from './control.js';
 export { PortWatcher, FilesystemWatcher } from './watch.js';
+export { UnsupportedRuntimeError } from './runtime.js';
 export type { StartOpOptions } from './control.js';
 
 export type {

@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { afterEach, describe, it } from 'node:test';
 import { KNOWN_MARKERS, resetCachedForTest } from '@fly/client-signals';
 import { authHeaders, resetSignalHeadersForTest, signalHeaders } from './client-signals.js';
+import { SpritesClient } from './client.js';
 
 const originalSignalsSetting = process.env.SPRITES_CLIENT_SIGNALS;
 const originalInvokedBy = process.env.FLY_INVOKED_BY;
@@ -127,5 +128,26 @@ describe('authHeaders', () => {
     const headers = authHeaders('secret');
     assert.equal(headers.Authorization, 'Bearer secret');
     assert.deepEqual(Object.keys(headers).sort(), ['Authorization', 'User-Agent']);
+  });
+
+  it("appends a client's userAgent to the User-Agent, without changing the cached headers", () => {
+    process.env.SPRITES_CLIENT_SIGNALS = '0';
+    resetCachedForTest();
+    resetSignalHeadersForTest();
+
+    const headers = authHeaders({ token: 'secret', userAgent: 'sprites-convex/0.1.0' });
+    assert.equal(headers.Authorization, 'Bearer secret');
+    assert.match(headers['User-Agent'], /^sprites-js\/[^ ]+ sprites-convex\/0\.1\.0$/);
+    assert.match(authHeaders('secret')['User-Agent'], /^sprites-js\/[^ ]+$/);
+  });
+});
+
+describe('SpritesClient userAgent option', () => {
+  it('accepts product tokens and rejects values that could break the header', () => {
+    assert.equal(new SpritesClient('t', { userAgent: 'sprites-convex/0.1.0 (component)' }).userAgent,
+      'sprites-convex/0.1.0 (component)');
+    for (const userAgent of ['', 'bad\r\nX-Injected: 1', 'two  spaces', ' leading', 'tab\tvalue', 'café/1']) {
+      assert.throws(() => new SpritesClient('t', { userAgent }), TypeError, JSON.stringify(userAgent));
+    }
   });
 });

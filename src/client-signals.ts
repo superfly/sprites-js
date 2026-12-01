@@ -3,6 +3,7 @@ import {
   headersFor,
   userAgentSuffix,
 } from '@fly/client-signals';
+import { envVar } from './runtime.js';
 import { VERSION } from './version.js';
 
 const DISABLE_VALUES = new Set(['0', 'off', 'false', 'no', 'disabled']);
@@ -11,7 +12,7 @@ let cachedHeaders: Readonly<Record<string, string>> | undefined;
 
 function disabled(): boolean {
   return DISABLE_VALUES.has(
-    (process.env.SPRITES_CLIENT_SIGNALS ?? '').trim().toLowerCase()
+    (envVar('SPRITES_CLIENT_SIGNALS') ?? '').trim().toLowerCase()
   );
 }
 
@@ -45,14 +46,33 @@ export function signalHeaders(): Record<string, string> {
  * through this so attribution cannot be missed at a new call site.
  */
 export function authHeaders(
-  token: string,
+  auth: string | AuthSource,
   extra?: Record<string, string>
 ): Record<string, string> {
+  const { token, userAgent } = typeof auth === 'string' ? { token: auth, userAgent: undefined } : auth;
+  const headers = signalHeaders();
+  if (userAgent) headers['User-Agent'] = `${headers['User-Agent']} ${userAgent}`;
   return {
-    ...signalHeaders(),
+    ...headers,
     Authorization: `Bearer ${token}`,
     ...extra,
   };
+}
+
+/** What a request needs to authenticate: the token, and the client's User-Agent addition if it has one. */
+export interface AuthSource {
+  readonly token: string;
+  readonly userAgent?: string;
+}
+
+/** Printable ASCII product tokens separated by single spaces, so the value can't break the header. */
+const USER_AGENT_PATTERN = /^[\x21-\x7e]+(?: [\x21-\x7e]+)*$/;
+
+/** Checks a client's `userAgent` option. */
+export function validateUserAgent(userAgent: string | undefined): void {
+  if (userAgent !== undefined && !USER_AGENT_PATTERN.test(userAgent)) {
+    throw new TypeError('userAgent must be printable ASCII product tokens, such as "sprites-convex/0.1.0"');
+  }
 }
 
 /** @internal */

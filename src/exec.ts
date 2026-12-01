@@ -2,8 +2,9 @@
  * Command execution implementation - mirrors Node.js child_process API
  */
 
-import { EventEmitter } from 'node:events';
-import { Readable, Writable, PassThrough } from 'node:stream';
+import type { Readable, Writable } from 'node:stream';
+import { EventEmitter, UnsupportedRuntimeError, nodeBuiltin, requireNodeBuiltin } from './runtime.js';
+import { asBuffer, concatBytes, decodeBytes, utf8Bytes } from './bytes.js';
 import { authHeaders } from './client-signals.js';
 import { WSCommand } from './websocket.js';
 import type { Sprite } from './sprite.js';
@@ -55,6 +56,7 @@ export class SpriteCommand extends EventEmitter {
     super();
 
     // Create passthrough streams for stdin/stdout/stderr
+    const { PassThrough } = requireNodeBuiltin<typeof import('node:stream')>('node:stream', 'spawn');
     this.stdin = new PassThrough();
     this.stdout = new PassThrough();
     this.stderr = new PassThrough();
@@ -65,7 +67,7 @@ export class SpriteCommand extends EventEmitter {
     // Create WebSocket command
     this.wsCmd = new WSCommand(
       url,
-      authHeaders(this.sprite.client.token),
+      authHeaders(this.sprite.client),
       options.tty || false
     );
 
@@ -309,8 +311,11 @@ export async function execFile(
   if (options.signal?.aborted) {
     throw abortError();
   }
-  // Copy input now: it is written after the connection opens, and the caller may reuse the Buffer.
-  if (Buffer.isBuffer(options.input)) {
+  if (useHTTPExec(options)) {
+    return execFileViaHTTP(sprite, file, args, options);
+  }
+  // Copy input now: it is written after the connection opens, and the caller may reuse the bytes.
+  if (options.input instanceof Uint8Array) {
     options = { ...options, input: Buffer.from(options.input) };
   }
 
@@ -408,19 +413,109 @@ export async function execFile(
   });
 }
 
+/** The longest the server runs a command over HTTP exec. */
+const MAX_HTTP_EXEC_TIMEOUT_MS = 600_000;
+/** Lets the server's own timeout arrive as a result before the client gives up. */
+const HTTP_EXEC_TIMEOUT_GRACE_MS = 5_000;
+
+/** Options only the WebSocket transport supports. */
+const WEBSOCKET_ONLY_EXEC_OPTIONS = [
+  'tty',
+  'sessionId',
+  'detachable',
+  'controlMode',
+  'maxRunAfterDisconnect',
+] as const;
+
 /**
- * Execute a non-TTY command over HTTP for environments without WebSockets.
+ * Execute a non-TTY command over HTTP, for runtimes without a WebSocket that
+ * sends auth headers (Convex, Cloudflare Workers, browsers).
  *
- * The current server protocol uses type-prefixed frames without lengths and
- * therefore relies on HTTP transport chunk boundaries being preserved. This
- * method rejects frame types that reveal re-chunking, but cannot detect every
- * coalesced frame. Prefer the WebSocket exec methods for large output.
+ * Asks the server for length-prefixed frames. A server too old to send them
+ * answers with the legacy unframed stream, which only parses while HTTP chunk
+ * boundaries survive to the client. The server runs a command for at most 10
+ * minutes; `timeout` of 0 or unset means that limit.
  */
 export async function execFileHTTP(
   sprite: Sprite,
   file: string,
   args: string[] = [],
   options: HTTPExecOptions = {}
+): Promise<ExecResult> {
+  validateTimeout(options.timeout);
+  const timeout = options.timeout || undefined;
+  const signal = combineSignals([
+    options.signal,
+    timeout === undefined ? undefined : AbortSignal.timeout(timeout),
+  ]);
+  return requestHTTPExec(sprite, file, args, options, signal, httpExecServerTimeout(timeout));
+}
+
+/**
+ * Whether execFile should go over HTTP: when asked to, or when this runtime
+ * can't open the exec WebSocket, which needs auth headers and Node streams.
+ */
+function useHTTPExec(options: ExecOptions): boolean {
+  if (options.transport === 'http') return true;
+  if (options.transport === 'websocket') return false;
+  return typeof (globalThis as { WebSocket?: unknown }).WebSocket !== 'function' ||
+    nodeBuiltin('node:stream') === undefined;
+}
+
+/** execFile over HTTP, rejecting timeouts and aborts with the same errors as the WebSocket path. */
+function execFileViaHTTP(
+  sprite: Sprite,
+  file: string,
+  args: string[],
+  options: ExecOptions
+): Promise<ExecResult> {
+  for (const option of WEBSOCKET_ONLY_EXEC_OPTIONS) {
+    if (options[option] === undefined || options[option] === false) continue;
+    if (options.transport === 'http') {
+      throw new TypeError(`${option} is not supported with transport: 'http'`);
+    }
+    throw new UnsupportedRuntimeError(
+      `exec with ${option}`,
+      'a WebSocket that sends auth headers (Node.js, Bun or Deno)'
+    );
+  }
+
+  const controller = new AbortController();
+  return new Promise((resolve, reject) => {
+    let removeCancellation = () => {};
+    const settler = createExecSettler<ExecResult>(resolve, reject, () => {
+      removeCancellation();
+      controller.abort();
+    });
+    const cancellation = createExecCancellation(options, () => controller.abort(), settler.reject);
+    removeCancellation = cancellation.cleanup;
+    cancellation.start();
+    if (settler.isSettled()) return;
+
+    requestHTTPExec(
+      sprite,
+      file,
+      args,
+      options,
+      controller.signal,
+      httpExecServerTimeout(options.timeout || undefined)
+    ).then(settler.resolve, settler.reject);
+  });
+}
+
+function httpExecServerTimeout(timeout: number | undefined): number {
+  return timeout === undefined
+    ? MAX_HTTP_EXEC_TIMEOUT_MS
+    : Math.min(timeout + HTTP_EXEC_TIMEOUT_GRACE_MS, MAX_HTTP_EXEC_TIMEOUT_MS);
+}
+
+async function requestHTTPExec(
+  sprite: Sprite,
+  file: string,
+  args: string[],
+  options: Pick<HTTPExecOptions, 'cwd' | 'env' | 'input' | 'encoding' | 'maxBuffer'>,
+  signal: AbortSignal | undefined,
+  serverTimeoutMs: number
 ): Promise<ExecResult> {
   const url = new URL(`${sprite.client.baseURL}/v1/sprites/${encodeURIComponent(sprite.name)}/exec`);
   for (const value of [file, ...args]) url.searchParams.append('cmd', value);
@@ -430,25 +525,17 @@ export async function execFileHTTP(
     url.searchParams.append('env', `${key}=${value}`);
   }
   if (options.input !== undefined) url.searchParams.set('stdin', 'true');
-
-  if (options.timeout !== undefined &&
-      (!Number.isFinite(options.timeout) || options.timeout < 0)) {
-    throw new TypeError('timeout must be a non-negative finite number');
-  }
-  const signals = [
-    options.signal,
-    options.timeout === undefined ? undefined : AbortSignal.timeout(options.timeout),
-  ].filter((signal): signal is AbortSignal => signal !== undefined);
-  const requestSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+  url.searchParams.set('timeout_ms', String(serverTimeoutMs));
+  url.searchParams.set('frames', 'length');
 
   const response = await fetch(url, {
     method: 'POST',
-    headers: authHeaders(sprite.client.token, {
+    headers: authHeaders(sprite.client, {
       'Content-Type': 'application/octet-stream',
     }),
     body: options.input === undefined ? undefined :
-      typeof options.input === 'string' ? Buffer.from(options.input) : options.input,
-    signal: requestSignal,
+      typeof options.input === 'string' ? utf8Bytes(options.input) : options.input,
+    signal,
   });
   if (!response.ok) {
     const body = await response.text();
@@ -458,76 +545,186 @@ export async function execFileHTTP(
   }
   if (!response.body) throw new Error('HTTP exec response has no body');
 
-  const stdout: Buffer[] = [];
-  const stderr: Buffer[] = [];
+  const stdout: Uint8Array[] = [];
+  const stderr: Uint8Array[] = [];
   let stdoutLength = 0;
   let stderrLength = 0;
-  let exitCode = -1;
   const maxBuffer = options.maxBuffer || 10 * 1024 * 1024;
-  // Frames have no length prefix, so each read is taken to start a frame and
-  // frames merged mid-read can't be split. The exit frame is always the body's
-  // last 2 bytes, so hold back each read's last 2 bytes and decide at the end.
-  let stream = StreamID.Stdout;
-  let held = new Uint8Array(0);
-  const write = (data: Uint8Array) => {
+  const write = (stream: StreamID, data: Uint8Array) => {
     if (!data.length) return;
     if (stream === StreamID.Stdout) {
       stdoutLength += data.length;
       if (stdoutLength > maxBuffer) throw new Error('stdout maxBuffer exceeded');
-      stdout.push(Buffer.from(data));
+      stdout.push(data);
     } else {
       stderrLength += data.length;
       if (stderrLength > maxBuffer) throw new Error('stderr maxBuffer exceeded');
-      stderr.push(Buffer.from(data));
+      stderr.push(data);
     }
   };
+
   const reader = response.body.getReader();
+  let exitCode: number;
   try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (!value?.length) continue;
-      write(held);
-      held = new Uint8Array(0);
-      const frameType = value[0];
-      if (frameType === StreamID.Exit) {
-        if (value.length !== 2) {
-          throw new Error(
-            `Invalid HTTP exec exit frame length ${value.length - 1}; ` +
-            'the server protocol requires preserved HTTP chunk boundaries'
-          );
-        }
-        exitCode = value[1];
-        continue;
-      }
-      if (frameType !== StreamID.Stdout && frameType !== StreamID.Stderr) {
-        throw new Error(
-          `Unsupported HTTP exec frame type 0x${frameType.toString(16).padStart(2, '0')}; ` +
-          'the server protocol requires preserved HTTP chunk boundaries'
-        );
-      }
-      stream = frameType;
-      const split = Math.max(1, value.length - 2);
-      write(value.subarray(1, split));
-      held = value.subarray(split);
-    }
-    if (held.length === 2 && held[0] === StreamID.Exit) exitCode = held[1];
-    else write(held);
-    if (exitCode < 0) throw new Error('HTTP exec response did not include an exit frame');
+    exitCode = response.headers.get('sprites-exec-frames') === 'length'
+      ? await readLengthFrames(reader, write)
+      : await readLegacyFrames(reader, write);
   } finally {
     await reader.cancel().catch(() => undefined);
   }
 
-  const stdoutBuffer = Buffer.concat(stdout);
-  const stderrBuffer = Buffer.concat(stderr);
+  const stdoutBytes = concatBytes(stdout);
+  const stderrBytes = concatBytes(stderr);
   const encoding = options.encoding || 'utf8';
   const result: ExecResult = {
-    stdout: encoding === ('buffer' as any) ? stdoutBuffer : stdoutBuffer.toString(encoding),
-    stderr: encoding === ('buffer' as any) ? stderrBuffer : stderrBuffer.toString(encoding),
+    stdout: encoding === ('buffer' as any) ? stdoutBytes : decodeBytes(stdoutBytes, encoding),
+    stderr: encoding === ('buffer' as any) ? stderrBytes : decodeBytes(stderrBytes, encoding),
     exitCode,
   };
   if (exitCode !== 0) throw new ExecError(`Command failed with exit code ${exitCode}`, result);
   return result;
+}
+
+type ExecOutputWriter = (stream: StreamID, data: Uint8Array) => void;
+
+/** Frames of a stream byte, a 4-byte big-endian length and that many bytes. Returns the exit status. */
+async function readLengthFrames(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  write: ExecOutputWriter
+): Promise<number> {
+  const pending = new ByteQueue();
+  let header: { stream: number; length: number } | null = null;
+  let exitCode = -1;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (value) pending.push(value);
+    while (true) {
+      if (!header) {
+        if (pending.size < 5) break;
+        const bytes = pending.take(5);
+        header = {
+          stream: bytes[0],
+          length: new DataView(bytes.buffer, bytes.byteOffset, 5).getUint32(1),
+        };
+      }
+      if (pending.size < header.length) break;
+      const payload = pending.take(header.length);
+      if (exitCode >= 0) throw new Error('HTTP exec response continued after its exit frame');
+      if (header.stream === StreamID.Exit) {
+        if (payload.length !== 1) {
+          throw new Error(`Invalid HTTP exec exit frame length ${payload.length}`);
+        }
+        exitCode = payload[0];
+      } else if (header.stream === StreamID.Stdout || header.stream === StreamID.Stderr) {
+        write(header.stream, payload);
+      } else {
+        throw new Error(
+          `Unsupported HTTP exec frame type 0x${header.stream.toString(16).padStart(2, '0')}`
+        );
+      }
+      header = null;
+    }
+  }
+  if (header || pending.size) throw new Error('HTTP exec response ended inside a frame');
+  if (exitCode < 0) throw new Error('HTTP exec response did not include an exit frame');
+  return exitCode;
+}
+
+/**
+ * Legacy frames: a stream byte and the rest of the HTTP chunk, with no
+ * length, so each read is taken to start a frame and frames merged mid-read
+ * can't be split. The exit frame is always the body's last 2 bytes, so each
+ * read's last 2 bytes are held back and decided at the end.
+ */
+async function readLegacyFrames(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  write: ExecOutputWriter
+): Promise<number> {
+  let exitCode = -1;
+  let stream = StreamID.Stdout;
+  let held: Uint8Array = new Uint8Array(0);
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (!value?.length) continue;
+    write(stream, held);
+    held = new Uint8Array(0);
+    const frameType = value[0];
+    if (frameType === StreamID.Exit) {
+      if (value.length !== 2) {
+        throw new Error(
+          `Invalid HTTP exec exit frame length ${value.length - 1}; ` +
+          'the server protocol requires preserved HTTP chunk boundaries'
+        );
+      }
+      exitCode = value[1];
+      continue;
+    }
+    if (frameType !== StreamID.Stdout && frameType !== StreamID.Stderr) {
+      throw new Error(
+        `Unsupported HTTP exec frame type 0x${frameType.toString(16).padStart(2, '0')}; ` +
+        'the server protocol requires preserved HTTP chunk boundaries'
+      );
+    }
+    stream = frameType;
+    const split = Math.max(1, value.length - 2);
+    write(stream, value.subarray(1, split));
+    held = value.subarray(split);
+  }
+  if (held.length === 2 && held[0] === StreamID.Exit) exitCode = held[1];
+  else write(stream, held);
+  if (exitCode < 0) throw new Error('HTTP exec response did not include an exit frame');
+  return exitCode;
+}
+
+/** Bytes from a stream's reads, taken off the front without copying when one read holds them. */
+class ByteQueue {
+  private chunks: Uint8Array[] = [];
+  size = 0;
+
+  push(chunk: Uint8Array): void {
+    if (!chunk.length) return;
+    this.chunks.push(chunk);
+    this.size += chunk.length;
+  }
+
+  take(length: number): Uint8Array {
+    this.size -= length;
+    const first = this.chunks[0];
+    if (first && first.length >= length) {
+      if (first.length === length) this.chunks.shift();
+      else this.chunks[0] = first.subarray(length);
+      return first.subarray(0, length);
+    }
+    const out = new Uint8Array(length);
+    let filled = 0;
+    while (filled < length) {
+      const chunk = this.chunks[0];
+      const count = Math.min(chunk.length, length - filled);
+      out.set(chunk.subarray(0, count), filled);
+      filled += count;
+      if (count === chunk.length) this.chunks.shift();
+      else this.chunks[0] = chunk.subarray(count);
+    }
+    return out;
+  }
+}
+
+/** AbortSignal.any where it exists; some runtimes have AbortSignal without it. */
+function combineSignals(signals: Array<AbortSignal | undefined>): AbortSignal | undefined {
+  const present = signals.filter((signal): signal is AbortSignal => signal !== undefined);
+  if (present.length <= 1) return present[0];
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any(present);
+  const controller = new AbortController();
+  for (const signal of present) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
 }
 
 /** Kill an active exec session and stream progress events. */
@@ -542,7 +739,7 @@ export async function killSession(
   if (timeout) url.searchParams.set('timeout', timeout);
   const response = await fetch(url, {
     method: 'POST',
-    headers: authHeaders(sprite.client.token),
+    headers: authHeaders(sprite.client),
   });
   if (!response.ok) {
     const body = await response.text();
@@ -688,8 +885,9 @@ async function execFileViaControl(
 /** Stdin frames are capped at 64KB so large input doesn't become one huge WebSocket message. */
 const INPUT_CHUNK_SIZE = 64 * 1024;
 
-function inputChunks(input: string | Buffer): Buffer[] {
-  const data = typeof input === 'string' ? Buffer.from(input) : input;
+// Only the WebSocket and control paths write input in chunks, and both run on Node.
+function inputChunks(input: string | Uint8Array): Buffer[] {
+  const data = typeof input === 'string' ? Buffer.from(input) : asBuffer(input);
   const chunks: Buffer[] = [];
   for (let offset = 0; offset < data.length; offset += INPUT_CHUNK_SIZE) {
     chunks.push(data.subarray(offset, offset + INPUT_CHUNK_SIZE));
@@ -701,10 +899,11 @@ function validateExecCancellationOptions(options: ExecOptions): void {
   if (options.input !== undefined && (options.tty || options.sessionId)) {
     throw new TypeError('input is not supported with tty or sessionId');
   }
-  if (
-    options.timeout !== undefined &&
-    (!Number.isFinite(options.timeout) || options.timeout < 0)
-  ) {
+  validateTimeout(options.timeout);
+}
+
+function validateTimeout(timeout: number | undefined): void {
+  if (timeout !== undefined && (!Number.isFinite(timeout) || timeout < 0)) {
     throw new TypeError('timeout must be a non-negative finite number');
   }
 }

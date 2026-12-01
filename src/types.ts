@@ -12,6 +12,12 @@ export interface ClientOptions {
   timeout?: number;
   /** Enable control mode for multiplexed WebSocket operations */
   controlMode?: boolean;
+  /**
+   * Appended to the SDK's User-Agent on every request, so an integration
+   * built on the SDK shows up in Fly's traffic, for example
+   * `sprites-convex/0.1.0`.
+   */
+  userAgent?: string;
 }
 
 /**
@@ -75,7 +81,14 @@ export interface ExecOptions extends SpawnOptions {
   /** Abort command execution after this many milliseconds. 0 disables the timeout. */
   timeout?: number;
   /** Bytes written to stdin, followed by EOF. Not supported with `tty`. */
-  input?: string | Buffer;
+  input?: string | Uint8Array;
+  /**
+   * How to reach the Sprite. By default, the exec WebSocket where this runtime
+   * can open one with auth headers (Node.js, Bun, Deno), otherwise HTTP (for
+   * example in Convex or Cloudflare Workers). Over HTTP a command runs for at
+   * most 10 minutes, and `tty`, sessions and control mode aren't available.
+   */
+  transport?: 'websocket' | 'http';
 }
 
 /**
@@ -547,13 +560,13 @@ export interface RestartSpriteResult {
 /** Options for HTTP command execution without WebSockets. */
 export interface HTTPExecOptions extends Omit<
   ExecOptions,
-  'tty' | 'sessionId' | 'controlMode' | 'detachable' | 'maxRunAfterDisconnect'
+  'tty' | 'sessionId' | 'controlMode' | 'detachable' | 'maxRunAfterDisconnect' | 'transport'
 > {
   /** Bytes forwarded to stdin. Supplying this enables stdin. */
-  input?: string | Buffer;
+  input?: string | Uint8Array;
   /** Abort the HTTP request. */
   signal?: AbortSignal;
-  /** Abort the HTTP request after this many milliseconds. */
+  /** Abort the HTTP request after this many milliseconds. 0 disables the timeout. */
   timeout?: number;
 }
 

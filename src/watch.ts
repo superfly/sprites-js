@@ -1,5 +1,5 @@
-import { EventEmitter } from 'node:events';
-import { authHeaders } from './client-signals.js';
+import { EventEmitter } from './runtime.js';
+import { authHeaders, type AuthSource } from './client-signals.js';
 import type { SpritesClient } from './client.js';
 import type { FilesystemWatchEvent, PortWatchEvent } from './types.js';
 
@@ -14,10 +14,10 @@ class WebSocketJSONStream<T> extends EventEmitter implements AsyncIterable<T> {
   private finished = false;
   private terminalError: Error | null = null;
 
-  protected async connectURL(url: string, token: string, initialMessage?: unknown): Promise<void> {
+  protected async connectURL(url: string, auth: AuthSource, initialMessage?: unknown): Promise<void> {
     if (this.ws) throw new Error('Watcher already connected');
     await new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(url, { headers: authHeaders(token) });
+      const ws = new WebSocket(url, { headers: authHeaders(auth) });
       this.ws = ws;
       let connected = false;
       ws.addEventListener('open', () => {
@@ -104,7 +104,7 @@ export class PortWatcher extends WebSocketJSONStream<PortWatchEvent> {
     if (baseURL.startsWith('http')) baseURL = `ws${baseURL.slice(4)}`;
     await this.connectURL(
       `${baseURL}/v1/sprites/${encodeURIComponent(this.spriteName)}/ports/watch`,
-      this.client.token
+      this.client
     );
   }
 }
@@ -123,7 +123,7 @@ export class FilesystemWatcher extends WebSocketJSONStream<FilesystemWatchEvent>
     if (baseURL.startsWith('http')) baseURL = `ws${baseURL.slice(4)}`;
     await this.connectURL(
       `${baseURL}/v1/sprites/${encodeURIComponent(this.spriteName)}/fs/watch`,
-      this.client.token,
+      this.client,
       { type: 'subscribe', paths: this.paths, recursive: this.recursive, workingDir: this.workingDir }
     );
   }

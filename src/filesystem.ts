@@ -5,6 +5,7 @@
 
 import { SpritesClient } from './client.js';
 import { authHeaders } from './client-signals.js';
+import { asBuffer, concatBytes, decodeBytes, utf8Bytes } from './bytes.js';
 import { FilesystemError } from './types.js';
 import { FilesystemWatcher } from './watch.js';
 import type {
@@ -174,7 +175,7 @@ export class SpriteFilesystem {
    * Get authorization headers
    */
   private getHeaders(): Record<string, string> {
-    return authHeaders(this.client.token);
+    return authHeaders(this.client);
   }
 
   /**
@@ -225,22 +226,22 @@ export class SpriteFilesystem {
       await this.handleError(response, path, 'read');
     }
 
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const bytes = new Uint8Array(await response.arrayBuffer());
     if (encoding === 'utf8') {
-      return buffer.toString('utf8');
+      return decodeBytes(bytes, 'utf8');
     }
-    return buffer;
+    return asBuffer(bytes);
   }
 
   /**
    * Write data to a file, creating it if it doesn't exist
    * @param path - File path (relative to workingDir or absolute)
-   * @param data - Data to write (string or Buffer)
+   * @param data - Data to write (string, Buffer or Uint8Array)
    * @param options - Write options (mode, etc.)
    */
   async writeFile(
     path: string,
-    data: string | Buffer,
+    data: string | Uint8Array,
     options?: { mode?: number }
   ): Promise<void> {
     const url = new URL(this.buildURL('/write'));
@@ -252,7 +253,7 @@ export class SpriteFilesystem {
       url.searchParams.set('mode', options.mode.toString(8).padStart(4, '0'));
     }
 
-    const body = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
+    const body = typeof data === 'string' ? utf8Bytes(data) : data;
 
     const response = await fetch(url.toString(), {
       method: 'PUT',
@@ -327,7 +328,7 @@ export class SpriteFilesystem {
         ...this.getHeaders(),
         'Content-Type': 'application/octet-stream',
       },
-      body: Buffer.alloc(0),
+      body: new Uint8Array(0),
     });
 
     if (!response.ok) {
@@ -538,23 +539,23 @@ export class SpriteFilesystem {
   /**
    * Append data to a file
    * @param path - File path (relative to workingDir or absolute)
-   * @param data - Data to append (string or Buffer)
+   * @param data - Data to append (string, Buffer or Uint8Array)
    */
-  async appendFile(path: string, data: string | Buffer): Promise<void> {
+  async appendFile(path: string, data: string | Uint8Array): Promise<void> {
     // Read existing content, append new data, write back
-    let existing: Buffer;
+    let existing: Uint8Array;
     try {
       existing = await this.readFile(path, null);
     } catch (error) {
       if ((error as any).code === 'ENOENT') {
-        existing = Buffer.alloc(0);
+        existing = new Uint8Array(0);
       } else {
         throw error;
       }
     }
 
-    const newData = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
-    const combined = Buffer.concat([existing, newData]);
+    const newData = typeof data === 'string' ? utf8Bytes(data) : data;
+    const combined = concatBytes([existing, newData]);
     await this.writeFile(path, combined);
   }
 

@@ -2,8 +2,8 @@
  * Port forwarding/proxy implementation for Sprites
  */
 
-import { EventEmitter } from 'node:events';
-import { createServer, Socket, Server } from 'node:net';
+import type { Socket, Server } from 'node:net';
+import { EventEmitter, requireNodeBuiltin } from './runtime.js';
 import { authHeaders } from './client-signals.js';
 import type { PortMapping, ProxyInitMessage, ProxyResponseMessage } from './types.js';
 
@@ -20,7 +20,7 @@ export class ProxySession extends EventEmitter {
   private closed = false;
 
   constructor(
-    private client: { baseURL: string; token: string },
+    private client: { baseURL: string; token: string; userAgent?: string },
     private spriteName: string,
     mapping: PortMapping
   ) {
@@ -34,6 +34,7 @@ export class ProxySession extends EventEmitter {
    * Start the proxy listener
    */
   async start(): Promise<void> {
+    const { createServer } = requireNodeBuiltin<typeof import('node:net')>('node:net', 'proxyPort');
     return new Promise((resolve, reject) => {
       this.server = createServer((socket) => {
         this.handleConnection(socket);
@@ -65,7 +66,7 @@ export class ProxySession extends EventEmitter {
 
     try {
       const ws = new WebSocket(wsURL, {
-        headers: authHeaders(this.client.token),
+        headers: authHeaders(this.client),
       });
 
       ws.binaryType = 'arraybuffer';
@@ -238,7 +239,7 @@ export class ProxyManager {
  * Create a proxy session for a single port
  */
 export async function proxyPort(
-  client: { baseURL: string; token: string },
+  client: { baseURL: string; token: string; userAgent?: string },
   spriteName: string,
   localPort: number,
   remotePort: number,
@@ -257,7 +258,7 @@ export async function proxyPort(
  * Create proxy sessions for multiple port mappings
  */
 export async function proxyPorts(
-  client: { baseURL: string; token: string },
+  client: { baseURL: string; token: string; userAgent?: string },
   spriteName: string,
   mappings: PortMapping[]
 ): Promise<ProxySession[]> {

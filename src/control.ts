@@ -2,7 +2,7 @@
  * Control connection for multiplexed operations over a single WebSocket.
  */
 
-import { EventEmitter } from 'node:events';
+import { EventEmitter } from './runtime.js';
 import { authHeaders } from './client-signals.js';
 import type { Sprite } from './sprite.js';
 import { StreamID } from './types.js';
@@ -256,7 +256,7 @@ export class ControlConnection extends EventEmitter {
     return new Promise((resolve, reject) => {
       try {
         this.ws = new WebSocket(url, {
-          headers: authHeaders(this.sprite.client.token),
+          headers: authHeaders(this.sprite.client),
         });
 
         this.ws.binaryType = 'arraybuffer';

@@ -8,6 +8,7 @@ import type { NetworkPolicy, PrivilegesPolicy, ResourcesPolicy } from './types.j
 interface ClientInfo {
   baseURL: string;
   token: string;
+  userAgent?: string;
 }
 
 /**
@@ -21,7 +22,7 @@ export async function getNetworkPolicy(
     `${client.baseURL}/v1/sprites/${encodeURIComponent(spriteName)}/policy/network`,
     {
       method: 'GET',
-      headers: authHeaders(client.token),
+      headers: authHeaders(client),
       signal: AbortSignal.timeout(30000),
     }
   );
@@ -48,7 +49,7 @@ export async function updateNetworkPolicy(
     `${client.baseURL}/v1/sprites/${encodeURIComponent(spriteName)}/policy/network`,
     {
       method: 'POST',
-      headers: authHeaders(client.token, { 'Content-Type': 'application/json' }),
+      headers: authHeaders(client, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(policy),
       signal: AbortSignal.timeout(30000),
     }
@@ -80,7 +81,7 @@ async function policyRequest<T>(
     `${client.baseURL}/v1/sprites/${encodeURIComponent(spriteName)}/policy/${kind}`,
     {
       method,
-      headers: authHeaders(client.token, {
+      headers: authHeaders(client, {
         ...(body !== undefined && { 'Content-Type': 'application/json' }),
       }),
       ...(body !== undefined && { body: JSON.stringify(body) }),

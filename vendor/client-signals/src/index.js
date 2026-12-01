@@ -1,6 +1,8 @@
-import { readFileSync, statSync } from "node:fs";
-import { basename } from "node:path";
-import { fileURLToPath } from "node:url";
+// No static imports of Node built-ins: this module must also load where they
+// don't exist (Convex, Cloudflare Workers, Deno without Node compatibility,
+// browsers). There, detection gets the same answers as when a value is missing
+// on Node: not interactive, parent "other", and agent and CI markers from
+// whatever `process.env` the runtime provides, if any.
 
 export const DEFAULT_HEADER_PREFIX = "Fly";
 
@@ -143,7 +145,7 @@ export function classifyParentName(raw) {
 
 function detectAgent() {
   if (hasEnv("FLY_INVOKED_BY")) {
-    const [agent, ok] = sanitizeInvokedBy(process.env.FLY_INVOKED_BY);
+    const [agent, ok] = sanitizeInvokedBy(getEnv("FLY_INVOKED_BY"));
     if (ok) {
       return [agent, "env:FLY_INVOKED_BY"];
     }
@@ -156,13 +158,13 @@ function detectAgent() {
     if (marker.kind === "presence") {
       return [marker.agent, `env:${marker.env}`];
     }
-    if (marker.values.includes(process.env[marker.env])) {
+    if (marker.values.includes(getEnv(marker.env))) {
       return [marker.agent, `env:${marker.env}`];
     }
   }
 
   if (hasEnv("AGENT")) {
-    const [agent, ok] = sanitizeInvokedBy(process.env.AGENT);
+    const [agent, ok] = sanitizeInvokedBy(getEnv("AGENT"));
     if (ok) {
       return [agent, "env:AGENT"];
     }
@@ -172,7 +174,11 @@ function detectAgent() {
 }
 
 function isInteractive() {
-  return Boolean(process.stdout?.isTTY);
+  try {
+    return Boolean(globalThis.process?.stdout?.isTTY);
+  } catch {
+    return false;
+  }
 }
 
 function isCI() {
@@ -180,32 +186,75 @@ function isCI() {
 }
 
 function parentBucket() {
-  return classifyParentName(lookupParentName(process.ppid));
+  return classifyParentName(lookupParentName());
 }
 
-function lookupParentName(ppid) {
-  if (process.platform === "linux") {
-    try {
-      return readFileSync(`/proc/${ppid}/comm`, "utf8").trim();
-    } catch {
-      return "";
-    }
+function lookupParentName() {
+  const proc = globalThis.process;
+  const fs = nodeBuiltin("node:fs");
+  if (proc?.platform !== "linux" || !fs) {
+    return "";
   }
-  return "";
+  try {
+    return fs.readFileSync(`/proc/${proc.ppid}/comm`, "utf8").trim();
+  } catch {
+    return "";
+  }
 }
 
+// Reads go through these so a runtime that guards its environment (Deno
+// without --allow-env throws on access) reads as one with the variable unset.
 function hasEnv(name) {
-  return Object.prototype.hasOwnProperty.call(process.env, name);
+  try {
+    const env = globalThis.process?.env;
+    return env != null && Object.prototype.hasOwnProperty.call(env, name);
+  } catch {
+    return false;
+  }
 }
 
+function getEnv(name) {
+  try {
+    return globalThis.process?.env?.[name];
+  } catch {
+    return undefined;
+  }
+}
+
+// process.getBuiltinModule (Node 20.16+, Deno 2) loads a built-in without a
+// static import; elsewhere it is missing and this returns undefined.
+function nodeBuiltin(name) {
+  try {
+    return globalThis.process?.getBuiltinModule?.(name);
+  } catch {
+    return undefined;
+  }
+}
+
+// node:path's basename, for both separators. Parent names from /proc have no
+// directory part; this only matters for names passed to classifyParentName.
+function basename(path) {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  return trimmed.slice(Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1);
+}
+
+// Test helpers. They need Node and throw where node:fs is missing.
 export function loadJSONFixture(path) {
-  return JSON.parse(readFileSync(fileURLToPath(path), "utf8"));
+  return JSON.parse(requireNodeBuiltin("node:fs").readFileSync(path, "utf8"));
 }
 
 export function isInteractiveFileForTest(path) {
   try {
-    return statSync(path).isCharacterDevice();
+    return requireNodeBuiltin("node:fs").statSync(path).isCharacterDevice();
   } catch {
     return false;
   }
+}
+
+function requireNodeBuiltin(name) {
+  const mod = nodeBuiltin(name);
+  if (!mod) {
+    throw new Error(`${name} is not available in this runtime`);
+  }
+  return mod;
 }

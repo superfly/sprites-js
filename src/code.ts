@@ -2,7 +2,6 @@
  * Run a snippet of code on a Sprite and return its output and last value.
  */
 
-import { randomUUID } from 'node:crypto';
 import type { Sprite } from './sprite.js';
 import { execFile } from './exec.js';
 import { ExecError } from './types.js';
@@ -264,7 +263,7 @@ export async function runCode(
     throw new TypeError('code must be a string');
   }
   const [file, args] = interpreter(language);
-  const nonce = randomUUID();
+  const nonce = crypto.randomUUID();
   const env = language === 'bash' ? options.env : { ...options.env, [NONCE_ENV]: nonce };
 
   let execResult: ExecResult;

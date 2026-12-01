@@ -4,8 +4,11 @@ Remote command execution for Sprites, with an API that mirrors Node.js `child_pr
 
 ## Requirements
 
-- Node.js 24.0.0 or later
-- No external dependencies (uses only Node.js standard library)
+- Node.js 24.0.0 or later for the full API
+- No external dependencies
+- Also loads in runtimes without Node built-ins, such as Convex, Cloudflare
+  Workers, Deno and browsers, with a smaller feature set (see
+  [Outside Node](#outside-node))
 
 ## Installation
 
@@ -49,6 +52,7 @@ const client = new SpritesClient(token, options);
 - `baseURL`: API base URL (default: https://api.sprites.dev)
 - `timeout`: HTTP request timeout in ms (default: 30000)
 - `controlMode`: use multiplexed control connections for supported operations (default: false)
+- `userAgent`: product tokens appended to the SDK's `User-Agent`, such as `sprites-convex/0.1.0`, so an integration built on the SDK shows up in Fly's traffic
 
 **Methods:**
 - `sprite(name: string): Sprite` - Get a handle to a sprite
@@ -117,13 +121,12 @@ Current environment APIs include:
 - network, privileges, and resource policy get/update/delete operations
 - filesystem ownership changes and live filesystem watching
 
-> **HTTP exec protocol limitation:** The current `execFileHTTP` response format
-> prefixes each frame with a type byte but does not include a frame length. HTTP
-> intermediaries are allowed to split or combine transport chunks, so the SDK
-> cannot reliably reconstruct large or high-volume output. The method rejects
-> unrecognized frame types and supports `signal` and `timeout` cancellation, but
-> combined frames can remain ambiguous. Prefer the WebSocket-based `exec` or
-> `execFile` methods until the server protocol provides explicit frame lengths.
+> **HTTP exec framing:** `execFileHTTP` asks the server for length-prefixed
+> frames, which survive proxies and runtimes that split or merge HTTP chunks.
+> A server that predates them answers with the older unframed stream, which the
+> SDK still parses but which can be ambiguous when chunks merge. The server runs
+> an HTTP exec command for at most 10 minutes; a `timeout` of `0` or none means
+> that limit.
 
 ### SpriteCommand
 
@@ -168,7 +171,32 @@ Extends SpawnOptions with:
 - `maxBuffer?: number` - Maximum buffer size (default: 10MB)
 - `signal?: AbortSignal` - Abort execution and close its WebSocket
 - `timeout?: number` - Abort execution after this many milliseconds (`0` disables the timeout)
-- `input?: string | Buffer` - Bytes written to stdin, followed by EOF (not with `tty`)
+- `input?: string | Uint8Array` - Bytes written to stdin, followed by EOF (not with `tty`)
+- `transport?: 'websocket' | 'http'` - How to reach the Sprite. By default the exec WebSocket where the runtime can open one with auth headers (Node.js, Bun, Deno), otherwise HTTP
+
+## Outside Node
+
+The SDK has no static imports of Node built-ins, so it loads in runtimes that
+lack them, such as Convex actions, Cloudflare Workers, Deno and browsers. There:
+
+- The REST API works: creating, listing and managing Sprites, checkpoints,
+  services, policies and the filesystem API.
+- `exec`, `execFile` and `runCode` run over HTTP by themselves, because these
+  runtimes can't open a WebSocket that sends auth headers. A command runs for at
+  most 10 minutes, and `tty`, sessions and control mode aren't available.
+  Pass `transport: 'http'` to choose HTTP on Node too.
+- Byte results, such as `readFile(path, null)` or `encoding: 'buffer'` output,
+  are plain `Uint8Array`s rather than Buffers, and output can only be decoded
+  as UTF-8.
+- `spawn`, sessions, `proxyPort`, `watchPorts`, filesystem `watch` and control
+  connections need Node.js, Bun or Deno, and throw `UnsupportedRuntimeError`
+  elsewhere.
+
+```typescript
+// In a Convex action
+const client = new SpritesClient(process.env.SPRITES_TOKEN!, { userAgent: 'my-app/1.0' });
+const { stdout } = await client.sprite('my-sprite').exec('uname -a');
+```
 
 ## Examples
 
@@ -298,6 +326,9 @@ The SDK version remains in `User-Agent`. The values `off`, `false`, `no`, and
 
 Signals are detected once per process, on the first API call, so set this
 before the first request. Changing it afterwards has no effect.
+
+Libraries built on the SDK can name themselves with the client's `userAgent`
+option, which is appended to `User-Agent` on that client's requests.
 
 ### Sprite Management
 

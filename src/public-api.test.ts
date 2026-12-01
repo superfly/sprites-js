@@ -87,8 +87,8 @@ describe('package exports', () => {
       'ERR_CODE_CONCURRENT_LIMIT_EXCEEDED', 'ERR_CODE_CREATION_RATE_LIMITED',
       'ExecError', 'FilesystemError', 'FilesystemWatcher', 'OpConn', 'PortWatcher',
       'ProxyManager', 'ProxySession', 'RestoreStream', 'ServiceLogStream', 'SessionKillStream', 'Sprite', 'SpriteCommand',
-      'SpriteFilesystem', 'SpriteListStream', 'SpritesClient', 'StreamID', 'parseAPIError',
-      'proxyPort', 'proxyPorts',
+      'SpriteFilesystem', 'SpriteListStream', 'SpritesClient', 'StreamID', 'UnsupportedRuntimeError',
+      'parseAPIError', 'proxyPort', 'proxyPorts',
     ]);
   });
 });
