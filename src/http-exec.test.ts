@@ -95,8 +95,10 @@ describe('HTTP exec with length-prefixed frames', () => {
 
   it('returns binary output as bytes', async () => {
     installExecResponse(concat(frame(StreamID.Stdout, [0xff, 0x00, 0x80]), frame(StreamID.Exit, [0])), 3);
-    const result = await sprite().execFileHTTP('cat', [], { encoding: 'buffer' as BufferEncoding });
-    assert.deepEqual(Uint8Array.from(result.stdout as Uint8Array), Uint8Array.of(0xff, 0x00, 0x80));
+    const result = await sprite().execFileHTTP('cat', [], { encoding: 'buffer' });
+    assert.ok(typeof result.stdout !== 'string');
+    assert.equal(result.stdout.readUInt8(0), 0xff);
+    assert.deepEqual(result.stdout, Buffer.from([0xff, 0x00, 0x80]));
   });
 
   it('rejects output after the exit frame and bodies that end inside a frame', async () => {
@@ -150,6 +152,40 @@ describe('exec and execFile over HTTP', () => {
       () => sprite().execFile('bash', [], { tty: true }),
       (error: unknown) => error instanceof UnsupportedRuntimeError && /exec with tty/.test(error.message)
     );
+  });
+
+  it('defaults to HTTP in Workers even when Node streams and WebSocket are available', async () => {
+    const runtime = globalThis as typeof globalThis & { WebSocketPair?: unknown };
+    runtime.WebSocketPair = class {};
+    globalThis.WebSocket = class {
+      constructor() { throw new Error('Workers cannot set headers on this WebSocket'); }
+    } as unknown as typeof WebSocket;
+    const calls = installExecResponse(ok, 64);
+    try {
+      assert.deepEqual(await sprite().exec('echo hello'), { stdout: 'hello', stderr: '', exitCode: 0 });
+      assert.equal(calls.length, 1);
+    } finally {
+      delete runtime.WebSocketPair;
+    }
+  });
+
+  it('forwards the transport override from runCode', async () => {
+    const calls = installExecResponse(ok, 64);
+    const result = await sprite().runCode('echo hello', 'bash', { transport: 'http' });
+    assert.deepEqual(result, { stdout: 'hello', stderr: '', exitCode: 0 });
+    assert.equal(new TextDecoder().decode(calls[0].init?.body as Uint8Array), 'echo hello');
+  });
+
+  it('rejects unconfirmed framing on automatic and explicit buffered HTTP exec', async () => {
+    (globalThis as { WebSocket?: unknown }).WebSocket = undefined;
+    const legacy = Uint8Array.of(StreamID.Stdout, 65, StreamID.Stderr, 66, StreamID.Exit, 0);
+    const calls = installExecResponse(legacy, legacy.length, {});
+    await assert.rejects(() => sprite().execFile('cat'), /requires a response with Sprites-Exec-Frames: length/);
+    await assert.rejects(
+      () => sprite().runCode('echo hello', 'bash', { transport: 'http' }),
+      /requires a response with Sprites-Exec-Frames: length/
+    );
+    assert.equal(calls.length, 2);
   });
 
   it('rejects WebSocket-only options when HTTP is asked for', async () => {

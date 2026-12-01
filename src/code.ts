@@ -274,6 +274,7 @@ export async function runCode(
       maxBuffer: options.maxBuffer,
       signal: options.signal,
       timeout: options.timeout,
+      transport: options.transport,
       input: code,
       encoding: 'utf8',
     });

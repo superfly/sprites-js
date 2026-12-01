@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 // Tests run from dist/, next to the compiled SDK.
 const distDir = fileURLToPath(new URL('.', import.meta.url));
@@ -27,7 +27,7 @@ describe('runtime portability', () => {
   it('runs exec and file calls where Buffer, WebSocket and Node built-ins are missing', () => {
     const output = execFileSync(process.execPath, ['--input-type=module', '-e', SCENARIO], {
       encoding: 'utf8',
-      env: { ...process.env, SPRITES_SDK_ENTRY: pathToFileURL(`${distDir}/index.js`).href },
+      env: { ...process.env, SPRITES_SDK_ENTRY: new URL('./index.js', import.meta.url).href },
     });
     assert.deepEqual(JSON.parse(output), {
       hasBuffer: false,
@@ -36,9 +36,18 @@ describe('runtime portability', () => {
       written: 'written text',
       readText: 'file text',
       readBytesIsPlainUint8Array: true,
+      execBytes: [104, 105, 10],
       spawnError: { name: 'UnsupportedRuntimeError', message: 'SpriteCommand needs Node.js (node:events), which this JavaScript runtime does not provide' },
       proxyError: 'UnsupportedRuntimeError',
     });
+  });
+
+  it('type-checks the package with web types and without Node types', () => {
+    execFileSync(process.execPath, [
+      fileURLToPath(new URL('../node_modules/typescript/bin/tsc', import.meta.url)),
+      '-p',
+      fileURLToPath(new URL('../test/portable-types/tsconfig.json', import.meta.url)),
+    ], { stdio: 'inherit' });
   });
 });
 
@@ -98,6 +107,7 @@ await fs.writeFile('note.txt', 'written text');
 const written = new TextDecoder().decode(requests[1].init.body);
 const readText = await fs.readFile('note.txt', 'utf8');
 const readBytes = await fs.readFile('note.txt', null);
+const execBytes = await sprite.exec('echo hi', { encoding: 'buffer' });
 
 let spawnError;
 try { sprite.spawn('ls'); } catch (error) { spawnError = { name: error.name, message: error.message }; }
@@ -110,6 +120,7 @@ process.stdout.write(JSON.stringify({
   written,
   readText,
   readBytesIsPlainUint8Array: Object.getPrototypeOf(readBytes) === Uint8Array.prototype,
+  execBytes: Array.from(execBytes.stdout),
   spawnError,
   proxyError,
 }));

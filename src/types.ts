@@ -2,6 +2,8 @@
  * Type definitions for the Sprites JavaScript SDK
  */
 
+import type { SpriteBytes, TextEncoding } from './platform-types.js';
+
 /**
  * Client configuration options
  */
@@ -73,10 +75,10 @@ export interface SpawnOptions {
  */
 export interface ExecOptions extends SpawnOptions {
   /** Encoding for output (default: 'utf8') */
-  encoding?: BufferEncoding;
+  encoding?: TextEncoding | 'buffer';
   /** Maximum buffer size for output (default: 10MB) */
   maxBuffer?: number;
-  /** Abort command execution and close its WebSocket. */
+  /** Abort command execution and close the connection. */
   signal?: AbortSignal;
   /** Abort command execution after this many milliseconds. 0 disables the timeout. */
   timeout?: number;
@@ -86,7 +88,8 @@ export interface ExecOptions extends SpawnOptions {
    * How to reach the Sprite. By default, the exec WebSocket where this runtime
    * can open one with auth headers (Node.js, Bun, Deno), otherwise HTTP (for
    * example in Convex or Cloudflare Workers). Over HTTP a command runs for at
-   * most 10 minutes, and `tty`, sessions and control mode aren't available.
+   * most 10 minutes, the server must confirm length framing, and `tty`,
+   * sessions and control mode aren't available.
    */
   transport?: 'websocket' | 'http';
 }
@@ -96,9 +99,9 @@ export interface ExecOptions extends SpawnOptions {
  */
 export interface ExecResult {
   /** Standard output */
-  stdout: string | Buffer;
+  stdout: string | SpriteBytes;
   /** Standard error */
-  stderr: string | Buffer;
+  stderr: string | SpriteBytes;
   /** Exit code */
   exitCode: number;
 }
@@ -505,11 +508,11 @@ export class ExecError extends Error {
     return this.result.exitCode;
   }
 
-  get stdout(): string | Buffer {
+  get stdout(): string | SpriteBytes {
     return this.result.stdout;
   }
 
-  get stderr(): string | Buffer {
+  get stderr(): string | SpriteBytes {
     return this.result.stderr;
   }
 }
@@ -847,7 +850,7 @@ export interface ReaddirOptions {
   /** If true, returns Dirent objects instead of strings */
   withFileTypes?: boolean;
   /** Encoding for file names (default: 'utf8') */
-  encoding?: BufferEncoding;
+  encoding?: TextEncoding;
   /** Recursively list matching entries */
   recursive?: boolean;
   /** Optional glob pattern */
@@ -1015,6 +1018,8 @@ export interface RunCodeOptions {
   signal?: AbortSignal;
   /** Abort the run after this many milliseconds. 0 disables the timeout. */
   timeout?: number;
+  /** How to reach the Sprite. Defaults to the same transport as `execFile`. */
+  transport?: ExecOptions['transport'];
 }
 
 /** An exception raised by the code passed to `Sprite.runCode()`. */

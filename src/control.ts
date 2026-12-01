@@ -5,6 +5,7 @@
 import { EventEmitter } from './runtime.js';
 import { authHeaders } from './client-signals.js';
 import type { Sprite } from './sprite.js';
+import type { SpriteBytes } from './platform-types.js';
 import { StreamID } from './types.js';
 
 // Control envelope protocol constants (must match server's pkg/wss).
@@ -60,7 +61,7 @@ export class OpConn extends EventEmitter {
   /**
    * Write data to the operation (stdin)
    */
-  write(data: Buffer): void {
+  write(data: SpriteBytes): void {
     if (this.closed) {
       throw new Error('Operation closed');
     }
@@ -105,7 +106,7 @@ export class OpConn extends EventEmitter {
   /**
    * Handle incoming data frame
    */
-  handleData(data: Buffer): void {
+  handleData(data: SpriteBytes): void {
     if (this.tty) {
       // PTY mode - emit raw output
       this.emit('stdout', data);
@@ -416,7 +417,7 @@ export class ControlConnection extends EventEmitter {
   /**
    * Send data frame
    */
-  sendData(data: Buffer): void {
+  sendData(data: SpriteBytes): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw new Error('WebSocket not connected');
     }

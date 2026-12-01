@@ -121,12 +121,15 @@ Current environment APIs include:
 - network, privileges, and resource policy get/update/delete operations
 - filesystem ownership changes and live filesystem watching
 
-> **HTTP exec framing:** `execFileHTTP` asks the server for length-prefixed
-> frames, which survive proxies and runtimes that split or merge HTTP chunks.
-> A server that predates them answers with the older unframed stream, which the
-> SDK still parses but which can be ambiguous when chunks merge. The server runs
-> an HTTP exec command for at most 10 minutes; a `timeout` of `0` or none means
-> that limit.
+> **HTTP exec framing:** `exec`, `execFile`, and `runCode` require
+> `Sprites-Exec-Frames: length` when they use HTTP. The API must support
+> length framing for the target Sprite. The API serves those frames for
+> provider-backed Sprites. For legacy S1 Sprites, the guest serves the
+> response and must support framing itself. If confirmation is missing,
+> the SDK rejects the response and the command may already have started.
+> `execFileHTTP` still accepts legacy responses for compatibility. Use it
+> with legacy servers only if the response's chunk boundaries are preserved,
+> since splitting or merging chunks can corrupt output.
 
 ### SpriteCommand
 
@@ -167,33 +170,45 @@ interface SpawnOptions {
 ### Exec Options
 
 Extends SpawnOptions with:
-- `encoding?: BufferEncoding` - Output encoding (default: 'utf8')
+- `encoding?: BufferEncoding | 'buffer'` - Output encoding (default: 'utf8'). Use `'buffer'` for bytes.
 - `maxBuffer?: number` - Maximum buffer size (default: 10MB)
-- `signal?: AbortSignal` - Abort execution and close its WebSocket
+- `signal?: AbortSignal` - Abort execution and close the connection
 - `timeout?: number` - Abort execution after this many milliseconds (`0` disables the timeout)
 - `input?: string | Uint8Array` - Bytes written to stdin, followed by EOF (not with `tty`)
 - `transport?: 'websocket' | 'http'` - How to reach the Sprite. By default the exec WebSocket where the runtime can open one with auth headers (Node.js, Bun, Deno), otherwise HTTP
 
 ## Outside Node
 
-The SDK has no static imports of Node built-ins, so it loads in runtimes that
-lack them, such as Convex actions, Cloudflare Workers, Deno and browsers. There:
+Import `@fly/sprites` in Convex actions, Cloudflare Workers, Deno, and browser
+code. The SDK loads without Node built-ins, and TypeScript can check it with
+web types alone.
 
 - The REST API works: creating, listing and managing Sprites, checkpoints,
   services, policies and the filesystem API.
-- `exec`, `execFile` and `runCode` run over HTTP by themselves, because these
-  runtimes can't open a WebSocket that sends auth headers. A command runs for at
-  most 10 minutes, and `tty`, sessions and control mode aren't available.
-  Pass `transport: 'http'` to choose HTTP on Node too.
-- Byte results, such as `readFile(path, null)` or `encoding: 'buffer'` output,
-  are plain `Uint8Array`s rather than Buffers, and output can only be decoded
-  as UTF-8.
-- `spawn`, sessions, `proxyPort`, `watchPorts`, filesystem `watch` and control
-  connections need Node.js, Bun or Deno, and throw `UnsupportedRuntimeError`
-  elsewhere.
+- `exec`, `execFile`, and `runCode` choose HTTP in Workers and other runtimes
+  without a WebSocket constructor that sends auth headers. Pass
+  `transport: 'http'` to choose HTTP on Node too. HTTP exec requires length
+  framing, runs up to 10 minutes on servers that support it, and has no TTY
+  or session attachment.
+- `readFile(path, null)` and `encoding: 'buffer'` return `Uint8Array` in
+  runtimes without `Buffer`. Use `Uint8Array` operations on binary outputs in
+  shared code. TypeScript exposes `Buffer` methods when Node types are in scope.
+  In runtimes without `Buffer`, exec supports UTF-8 text and raw bytes.
+- `spawn`, session attachment, port forwarding, live filesystem watching,
+  and control connections require Node-compatible APIs.
+
+Browser requests to the default API fail CORS preflight. Point `baseURL` to
+the absolute URL of a same-origin backend or a CORS-enabled gateway that
+allows `Authorization`, `Content-Type`, and any `Fly-Client-*` request
+headers. For HTTP exec, the gateway must forward the binary body and the
+`Sprites-Exec-Frames` response header. If the gateway is cross-origin, expose
+that header with `Access-Control-Expose-Headers`. A server-side proxy can
+hold the Sprites credentials.
 
 ```typescript
 // In a Convex action
+import { SpritesClient } from '@fly/sprites';
+
 const client = new SpritesClient(process.env.SPRITES_TOKEN!, { userAgent: 'my-app/1.0' });
 const { stdout } = await client.sprite('my-sprite').exec('uname -a');
 ```
@@ -243,7 +258,8 @@ Code that raises resolves rather than rejects, with `error` (`{ name, value }`),
 the traceback in `stderr` and the interpreter's `exitCode`. Code that exits on
 purpose (`sys.exit(2)`, `process.exit(2)`) sets only `exitCode`, so check it as
 well as `error`. Timeouts, aborts and connection failures still reject.
-`RunCodeOptions` takes `cwd`, `env`, `timeout`, `signal` and `maxBuffer`.
+`RunCodeOptions` takes `cwd`, `env`, `timeout`, `signal`, `maxBuffer`, and
+`transport`.
 
 In JavaScript, a throw from a timer or an unhandled rejection also sets `error`,
 and `result` keeps the last value if it was reached.

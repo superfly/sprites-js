@@ -2,14 +2,13 @@
  * Command execution implementation - mirrors Node.js child_process API
  */
 
-import type { Readable, Writable } from 'node:stream';
+import type { NodeStream } from './platform-types.js';
 import { EventEmitter, UnsupportedRuntimeError, nodeBuiltin, requireNodeBuiltin } from './runtime.js';
 import { asBuffer, concatBytes, decodeBytes, utf8Bytes } from './bytes.js';
 import { authHeaders } from './client-signals.js';
 import { WSCommand } from './websocket.js';
 import type { Sprite } from './sprite.js';
-import type { SpawnOptions, ExecOptions, ExecResult } from './types.js';
-import type { HTTPExecOptions, SessionKillEvent } from './types.js';
+import type { SpawnOptions, ExecOptions, ExecResult, HTTPExecOptions, SessionKillEvent } from './types.js';
 import { ExecError, StreamID } from './types.js';
 import { parseAPIError } from './types.js';
 import { NDJSONStream } from './ndjson.js';
@@ -38,9 +37,9 @@ class ControlConnectionUnavailableError extends Error {
  * Mirrors the Node.js ChildProcess API
  */
 export class SpriteCommand extends EventEmitter {
-  readonly stdin: Writable;
-  readonly stdout: Readable;
-  readonly stderr: Readable;
+  readonly stdin: NodeStream<'Writable'>;
+  readonly stdout: NodeStream<'Readable'>;
+  readonly stderr: NodeStream<'Readable'>;
 
   private wsCmd: WSCommand;
   private exitPromise: Promise<number>;
@@ -378,8 +377,8 @@ export async function execFile(
       const stderrBuffer = Buffer.concat(stderrChunks);
 
       const result: ExecResult = {
-        stdout: encoding === ('buffer' as any) ? stdoutBuffer : stdoutBuffer.toString(encoding),
-        stderr: encoding === ('buffer' as any) ? stderrBuffer : stderrBuffer.toString(encoding),
+        stdout: encoding === 'buffer' ? stdoutBuffer : stdoutBuffer.toString(encoding),
+        stderr: encoding === 'buffer' ? stderrBuffer : stderrBuffer.toString(encoding),
         exitCode: code,
       };
 
@@ -448,7 +447,11 @@ export async function execFileHTTP(
     options.signal,
     timeout === undefined ? undefined : AbortSignal.timeout(timeout),
   ]);
-  return requestHTTPExec(sprite, file, args, options, signal, httpExecServerTimeout(timeout));
+  return requestHTTPExec(sprite, file, args, options, {
+    signal,
+    serverTimeoutMs: httpExecServerTimeout(timeout),
+    allowLegacyFrames: true,
+  });
 }
 
 /**
@@ -458,7 +461,9 @@ export async function execFileHTTP(
 function useHTTPExec(options: ExecOptions): boolean {
   if (options.transport === 'http') return true;
   if (options.transport === 'websocket') return false;
-  return typeof (globalThis as { WebSocket?: unknown }).WebSocket !== 'function' ||
+  // Workers can expose Node streams while their WebSocket constructor only accepts subprotocols.
+  return typeof (globalThis as { WebSocketPair?: unknown }).WebSocketPair === 'function' ||
+    typeof globalThis.WebSocket !== 'function' ||
     nodeBuiltin('node:stream') === undefined;
 }
 
@@ -492,14 +497,10 @@ function execFileViaHTTP(
     cancellation.start();
     if (settler.isSettled()) return;
 
-    requestHTTPExec(
-      sprite,
-      file,
-      args,
-      options,
-      controller.signal,
-      httpExecServerTimeout(options.timeout || undefined)
-    ).then(settler.resolve, settler.reject);
+    requestHTTPExec(sprite, file, args, options, {
+      signal: controller.signal,
+      serverTimeoutMs: httpExecServerTimeout(options.timeout || undefined),
+    }).then(settler.resolve, settler.reject);
   });
 }
 
@@ -514,8 +515,11 @@ async function requestHTTPExec(
   file: string,
   args: string[],
   options: Pick<HTTPExecOptions, 'cwd' | 'env' | 'input' | 'encoding' | 'maxBuffer'>,
-  signal: AbortSignal | undefined,
-  serverTimeoutMs: number
+  { signal, serverTimeoutMs, allowLegacyFrames }: {
+    signal: AbortSignal | undefined;
+    serverTimeoutMs: number;
+    allowLegacyFrames?: boolean;
+  }
 ): Promise<ExecResult> {
   const url = new URL(`${sprite.client.baseURL}/v1/sprites/${encodeURIComponent(sprite.name)}/exec`);
   for (const value of [file, ...args]) url.searchParams.append('cmd', value);
@@ -566,7 +570,11 @@ async function requestHTTPExec(
   const reader = response.body.getReader();
   let exitCode: number;
   try {
-    exitCode = response.headers.get('sprites-exec-frames') === 'length'
+    const frames = response.headers.get('sprites-exec-frames');
+    if (frames !== 'length' && !allowLegacyFrames) {
+      throw new Error('HTTP exec requires a response with Sprites-Exec-Frames: length');
+    }
+    exitCode = frames === 'length'
       ? await readLengthFrames(reader, write)
       : await readLegacyFrames(reader, write);
   } finally {
@@ -577,8 +585,8 @@ async function requestHTTPExec(
   const stderrBytes = concatBytes(stderr);
   const encoding = options.encoding || 'utf8';
   const result: ExecResult = {
-    stdout: encoding === ('buffer' as any) ? stdoutBytes : decodeBytes(stdoutBytes, encoding),
-    stderr: encoding === ('buffer' as any) ? stderrBytes : decodeBytes(stderrBytes, encoding),
+    stdout: encoding === 'buffer' ? stdoutBytes : decodeBytes(stdoutBytes, encoding),
+    stderr: encoding === 'buffer' ? stderrBytes : decodeBytes(stderrBytes, encoding),
     exitCode,
   };
   if (exitCode !== 0) throw new ExecError(`Command failed with exit code ${exitCode}`, result);
@@ -863,8 +871,8 @@ async function execFileViaControl(
         const stderrBuffer = Buffer.concat(stderrChunks);
 
         const result: ExecResult = {
-          stdout: encoding === ('buffer' as any) ? stdoutBuffer : stdoutBuffer.toString(encoding),
-          stderr: encoding === ('buffer' as any) ? stderrBuffer : stderrBuffer.toString(encoding),
+          stdout: encoding === 'buffer' ? stdoutBuffer : stdoutBuffer.toString(encoding),
+          stderr: encoding === 'buffer' ? stderrBuffer : stderrBuffer.toString(encoding),
           exitCode: code,
         };
 

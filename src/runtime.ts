@@ -9,7 +9,7 @@
  * Deno 2, Bun) and throw UnsupportedRuntimeError where it is missing.
  */
 
-import type { EventEmitter as NodeEventEmitter } from 'node:events';
+import type { EventEmitterConstructor } from './platform-types.js';
 
 /** Thrown when a feature needs something the current JavaScript runtime lacks. */
 export class UnsupportedRuntimeError extends Error {
@@ -45,13 +45,13 @@ export function requireNodeBuiltin<T>(name: string, feature: string): T {
  * WebSocket that sends auth headers, Node streams or a TCP listener, so it
  * can't work there, and failing at construction names the class that can't.
  */
-export const EventEmitter: typeof NodeEventEmitter =
+export const EventEmitter: EventEmitterConstructor =
   nodeBuiltin<typeof import('node:events')>('node:events')?.EventEmitter ??
   (class UnavailableEventEmitter {
     constructor() {
       throw new UnsupportedRuntimeError(new.target.name, 'Node.js (node:events)');
     }
-  } as unknown as typeof NodeEventEmitter);
+  } as unknown as EventEmitterConstructor);
 
 /** An environment variable, or undefined where there is no environment or reading it throws. */
 export function envVar(name: string): string | undefined {

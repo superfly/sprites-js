@@ -51,6 +51,7 @@
     "dist/**/*.d.ts",
     "dist/**/*.d.ts.map",
     "!dist/**/*.test.*",
+    "src/optional-node-modules.d.ts",
     "README.md",
     "LICENSE",
     "vendor/client-signals"

@@ -8,6 +8,7 @@ import { authHeaders } from './client-signals.js';
 import { asBuffer, concatBytes, decodeBytes, utf8Bytes } from './bytes.js';
 import { FilesystemError } from './types.js';
 import { FilesystemWatcher } from './watch.js';
+import type { SpriteBytes } from './platform-types.js';
 import type {
   Stats,
   Dirent,
@@ -208,11 +209,11 @@ export class SpriteFilesystem {
   /**
    * Read the contents of a file
    * @param path - File path (relative to workingDir or absolute)
-   * @param encoding - If 'utf8', returns string; otherwise returns Buffer
+   * @param encoding - Use 'utf8' for text or null for bytes
    */
   async readFile(path: string, encoding?: 'utf8'): Promise<string>;
-  async readFile(path: string, encoding?: null): Promise<Buffer>;
-  async readFile(path: string, encoding?: 'utf8' | null): Promise<string | Buffer> {
+  async readFile(path: string, encoding?: null): Promise<SpriteBytes>;
+  async readFile(path: string, encoding?: 'utf8' | null): Promise<string | SpriteBytes> {
     const url = new URL(this.buildURL('/read'));
     url.searchParams.set('path', path);
     url.searchParams.set('workingDir', this.workingDir);
