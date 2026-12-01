@@ -142,6 +142,56 @@ describe('SpriteCommand and Sprite execution interfaces', () => {
     assert.ok(ws.sent.some(value => typeof value === 'string' && value.includes('signal')));
   });
 
+  it('emits text messages such as port notifications in non-TTY mode', async () => {
+    installWebSocket();
+    const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+    const command = new SpriteCommand(sprite, 'python', ['app.py'], { tty: false });
+    const messages: unknown[] = [];
+    command.on('message', msg => messages.push(msg));
+    await command.start();
+
+    const ws = MockWebSocket.instances[0];
+    ws.dispatch('message', { data: '{"type":"port_opened","port":3000,"pid":1847,"address":"0.0.0.0"}' });
+    ws.close();
+
+    assert.deepEqual(messages, [{ type: 'port_opened', port: 3000, pid: 1847, address: '0.0.0.0' }]);
+  });
+
+  for (const tty of [true, false]) {
+    it(`takes the exit code from the exit message (tty: ${tty})`, async () => {
+      installWebSocket();
+      const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+      const command = new SpriteCommand(sprite, 'sh', ['-c', 'exit 3'], { tty });
+      await command.start();
+
+      const ws = MockWebSocket.instances[0];
+      const waited = command.wait();
+      ws.dispatch('message', { data: '{"type":"exit","exit_code":3}' });
+      const closedByExit = ws.readyState === MockWebSocket.CLOSED;
+      ws.close(1000);
+
+      assert.equal(await waited, 3);
+      assert.equal(command.exitCode(), 3);
+      assert.ok(closedByExit, 'the exit message should end the command without waiting for the server to close');
+    });
+  }
+
+  it('emits session_info once when attaching to a session', async () => {
+    installWebSocket();
+    const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+    const attached = sprite.attachSession('1107');
+    const messages: unknown[] = [];
+    attached.on('message', msg => messages.push(msg));
+    await new Promise(resolve => setImmediate(resolve));
+
+    const ws = MockWebSocket.instances[0];
+    ws.dispatch('message', { data: '{"type":"session_info","session_id":"1107","tty":true}' });
+    await new Promise(resolve => setImmediate(resolve));
+    ws.close();
+
+    assert.deepEqual(messages, [{ type: 'session_info', session_id: '1107', tty: true }]);
+  });
+
   it('covers Sprite spawn, session, exec, and execFile convenience methods', async () => {
     installWebSocket();
     const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
