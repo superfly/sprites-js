@@ -122,14 +122,15 @@ Current environment APIs include:
 - filesystem ownership changes and live filesystem watching
 
 > **HTTP exec framing:** `exec`, `execFile`, and `runCode` require
-> `Sprites-Exec-Frames: length` when they use HTTP. The API must support
-> length framing for the target Sprite. The API serves those frames for
-> provider-backed Sprites. For legacy S1 Sprites, the guest serves the
-> response and must support framing itself. If confirmation is missing,
-> the SDK rejects the response and the command may already have started.
-> `execFileHTTP` still accepts legacy responses for compatibility. Use it
-> with legacy servers only if the response's chunk boundaries are preserved,
-> since splitting or merging chunks can corrupt output.
+> length-framed output (`Sprites-Exec-Frames: length`) when they use HTTP,
+> which the API serves for provider-backed Sprites. Legacy Sprites refuse
+> framed exec with a 400 `framed_exec_unsupported` before the command runs;
+> reach them with the WebSocket transport from Node.js, Bun, or Deno. If an
+> API too old to frame answers anyway, the SDK rejects the response, and the
+> command may already have started. `execFileHTTP` still accepts unframed
+> responses for compatibility. Use it with those only if the response's chunk
+> boundaries are preserved, since splitting or merging chunks can corrupt
+> output.
 
 ### SpriteCommand
 
@@ -187,9 +188,9 @@ web types alone.
   services, policies and the filesystem API.
 - `exec`, `execFile`, and `runCode` choose HTTP in Workers and other runtimes
   without a WebSocket constructor that sends auth headers. Pass
-  `transport: 'http'` to choose HTTP on Node too. HTTP exec requires length
-  framing, runs up to 10 minutes on servers that support it, and has no TTY
-  or session attachment.
+  `transport: 'http'` to choose HTTP on Node too. HTTP exec works with
+  provider-backed Sprites only, runs up to 10 minutes, and has no TTY or
+  session attachment.
 - `readFile(path, null)` and `encoding: 'buffer'` return `Uint8Array` in
   runtimes without `Buffer`. Use `Uint8Array` operations on binary outputs in
   shared code. TypeScript exposes `Buffer` methods when Node types are in scope.
