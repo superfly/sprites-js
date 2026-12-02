@@ -553,7 +553,11 @@ export interface HTTPExecOptions extends Omit<
   input?: string | Buffer;
   /** Abort the HTTP request. */
   signal?: AbortSignal;
-  /** Abort the HTTP request after this many milliseconds. */
+  /**
+   * Abort the HTTP request after this many milliseconds (`0` disables the
+   * timeout). The SDK asks the server to let the command run 5 seconds
+   * longer, up to the server's 10-minute maximum.
+   */
   timeout?: number;
 }
 

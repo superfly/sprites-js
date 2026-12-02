@@ -125,6 +125,9 @@ Current environment APIs include:
 > combined frames can remain ambiguous. Prefer the WebSocket-based `exec` or
 > `execFile` methods until the server protocol provides explicit frame lengths.
 
+`execFileHTTP` asks the server to let the command run 5 seconds past `timeout`,
+or for the server's 10-minute maximum when `timeout` is `0` or unset.
+
 ### SpriteCommand
 
 Represents a running command. Extends EventEmitter.
