@@ -106,7 +106,7 @@ runCode(code: string, language?: 'python' | 'javascript' | 'bash', options?: Run
 - `update(options: UpdateSpriteOptions): Promise<Sprite>` - Update URL settings and/or labels
 - `updateURLSettings(settings: URLSettings): Promise<void>` - Update URL access settings
 
-`Sprite` also exposes checkpoint, service, network-policy, filesystem, port-proxy, and control-connection methods. All resource names and IDs are safely path-encoded by the SDK.
+`Sprite` also exposes checkpoint, service, network-policy, automation, filesystem, port-proxy, and control-connection methods. All resource names and IDs are safely path-encoded by the SDK.
 
 Current environment APIs include:
 
@@ -115,6 +115,7 @@ Current environment APIs include:
 - `watchPorts()` for snapshots and live port events
 - `restartService(...)` and `getServiceLogs(...)`
 - network, privileges, and resource policy get/update/delete operations
+- automation list/get/create/update/delete/run operations (see [Automations](#automations))
 - filesystem ownership changes and live filesystem watching
 
 > **HTTP exec protocol limitation:** The current `execFileHTTP` response format
@@ -268,6 +269,39 @@ console.log(sessions);
 // Attach to a session
 const attached = sprite.attachSession(sessions[0].id);
 ```
+
+### Automations
+
+Automations run a cron schedule on a Sprite: either wake it, or wake it and
+run a command. They need a Sprites 2 Sprite. Restricted tokens are refused;
+a scoped token needs the `automations` permission, plus `start`, `stop` and
+`exec` to create, update or run.
+
+```typescript
+// Create, or update if "nightly" exists. `when` is required on create;
+// the action defaults to { type: 'wake' }.
+await sprite.createAutomation('nightly', {
+  when: { type: 'cron', expression: '0 3 * * *', timezone: 'America/New_York' },
+  action: { type: 'exec', argv: ['/app/backup.sh'], after: 'sleep_if_woken', timeout: 900 },
+});
+
+// Fields left out of an update keep their values
+await sprite.updateAutomation('nightly', { enabled: false });
+
+const automations = await sprite.listAutomations();
+const nightly = await sprite.getAutomation('nightly');
+console.log(nightly.nextRuns, nightly.lastExitCode);
+
+// Trigger it now; this resolves when the run is accepted, not when it finishes
+await sprite.runAutomation('nightly');
+
+await sprite.deleteAutomation('nightly');
+```
+
+A supplied `when` or `action` replaces the whole object. The time zone of an
+existing automation can't be changed; delete and recreate it. Failed requests
+throw an `APIError` whose `errorCode` is, for example, `invalid_automation` or
+`not_found`.
 
 ### Error Handling
 
