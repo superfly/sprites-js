@@ -123,16 +123,14 @@ export class WSCommand extends EventEmitter {
         if (typeof event.data === 'string') {
           try {
             const info = JSON.parse(event.data);
+            // handleMessage emits every text message, so this only has to
+            // watch for session_info.
             if (info.type === 'session_info') {
               clearTimeout(timeout);
               this.ws?.removeEventListener('message', messageHandler);
               this.tty = info.tty === true;
-              this.emit('message', info);
               resolve();
-              return;
             }
-            // Pass other text messages to handler
-            this.emit('message', info);
           } catch {
             // Not JSON, ignore during session_info wait
           }
@@ -148,22 +146,24 @@ export class WSCommand extends EventEmitter {
    * Handle incoming WebSocket messages
    */
   private handleMessage(event: MessageEvent): void {
-    if (this.tty) {
-      // TTY mode
-      if (typeof event.data === 'string') {
-        // Text message - control or notification
-        try {
-          const msg = JSON.parse(event.data);
-          this.emit('message', msg);
-        } catch {
-          // Not JSON, treat as raw text
-          this.emit('message', event.data);
-        }
-      } else {
-        // Binary - raw terminal data
-        const buffer = Buffer.from(event.data as ArrayBuffer);
-        this.emit('stdout', buffer);
+    if (typeof event.data === 'string') {
+      // Text message - control or notification, sent in TTY and non-TTY mode
+      let msg: any;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        // Not JSON, treat as raw text
+        this.emit('message', event.data);
+        return;
       }
+      this.emit('message', msg);
+      if (msg?.type === 'exit') {
+        this.finish(typeof msg.exit_code === 'number' ? msg.exit_code : 0);
+      }
+    } else if (this.tty) {
+      // TTY mode - binary is raw terminal data
+      const buffer = Buffer.from(event.data as ArrayBuffer);
+      this.emit('stdout', buffer);
     } else {
       // Non-TTY mode - stream-based protocol
       const data = Buffer.from(event.data as ArrayBuffer);
@@ -180,19 +180,27 @@ export class WSCommand extends EventEmitter {
           this.emit('stderr', payload);
           break;
         case StreamID.Exit:
-          this.exitCode = payload.length > 0 ? payload[0] : 0;
-          // Emit 'exit' immediately. The server holds the WS open ~5s after
-          // sending EXIT before initiating its own close handshake, so
-          // waiting for handleClose to fire 'exit' adds a fixed ~5s tax to
-          // every exec. Fire-and-forget close — matches the Elixir SDK.
-          if (!this.done) {
-            this.done = true;
-            this.emit('exit', this.exitCode);
-          }
-          this.close();
+          this.finish(payload.length > 0 ? payload[0] : 0);
           break;
       }
     }
+  }
+
+  /**
+   * Record the exit code, emit 'exit' and close the socket.
+   *
+   * Emit 'exit' immediately. The server holds the WS open ~5s after
+   * sending EXIT before initiating its own close handshake, so
+   * waiting for handleClose to fire 'exit' adds a fixed ~5s tax to
+   * every exec. Fire-and-forget close — matches the Elixir SDK.
+   */
+  private finish(exitCode: number): void {
+    if (!this.done) {
+      this.done = true;
+      this.exitCode = exitCode;
+      this.emit('exit', this.exitCode);
+    }
+    this.close();
   }
 
   /**
