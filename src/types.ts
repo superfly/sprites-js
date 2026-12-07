@@ -767,8 +767,9 @@ export interface AutomationTrigger {
   /** Five cron fields (minute hour day-of-month month day-of-week), e.g. "0 9 * * MON-FRI" */
   expression: string;
   /**
-   * IANA time zone the expression matches in. Defaults to "UTC". The zone of
-   * an existing automation can't be changed; delete and recreate it instead.
+   * IANA time zone the expression matches in. Defaults to "UTC" on create;
+   * omitting it on update keeps the current zone. The zone of an existing
+   * automation can't be changed; delete and recreate it instead.
    */
   timezone?: string;
 }
@@ -812,7 +813,7 @@ export interface Automation {
   lastScheduledAt?: string;
   /** When the automation last triggered (not when its work finished) */
   lastTriggeredAt?: string;
-  /** Latest occurrence skipped for being over an hour late */
+  /** Latest occurrence skipped, for being over an hour late or because an earlier batch was still active */
   lastSkippedAt?: string;
   /** Set to "overlap" when a scheduled run was skipped because an earlier batch was still active */
   lastSkipReason?: string;
@@ -827,7 +828,8 @@ export interface Automation {
 /**
  * Request body for creating or updating an automation. `when` is required
  * when creating. On update, omitted fields keep their values, and a supplied
- * `when` or `action` replaces the whole object.
+ * `when` or `action` replaces the whole object, except that an omitted
+ * `timezone` keeps the current zone.
  */
 export interface AutomationRequest {
   when?: AutomationTrigger;

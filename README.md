@@ -274,8 +274,8 @@ const attached = sprite.attachSession(sessions[0].id);
 
 Automations run a cron schedule on a Sprite: either wake it, or wake it and
 run a command. They need a Sprites 2 Sprite. Restricted tokens are refused;
-a scoped token needs the `automations` permission, plus `start`, `stop` and
-`exec` to create, update or run.
+a scoped token needs the `automations` permission to list, get, create, update
+or delete, and `start`, `stop` and `exec` to create, update or run.
 
 ```typescript
 // Create, or update if "nightly" exists. `when` is required on create;
@@ -298,8 +298,9 @@ await sprite.runAutomation('nightly');
 await sprite.deleteAutomation('nightly');
 ```
 
-A supplied `when` or `action` replaces the whole object. The time zone of an
-existing automation can't be changed; delete and recreate it. Failed requests
+A supplied `when` or `action` replaces the whole object, except that leaving
+out `timezone` keeps the current zone. The time zone of an existing automation
+can't be changed; delete and recreate it. Failed requests
 throw an `APIError` whose `errorCode` is, for example, `invalid_automation` or
 `not_found`.
 

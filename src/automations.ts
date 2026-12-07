@@ -16,6 +16,11 @@ function automationsURL(client: ClientInfo, spriteName: string, suffix = ''): st
 }
 
 function automationURL(client: ClientInfo, spriteName: string, automationName: string, suffix = ''): string {
+  // encodeURIComponent leaves dot segments alone and fetch resolves them, so
+  // ".." would address the Sprite itself (DELETE would destroy it).
+  if (automationName === '' || automationName === '.' || automationName === '..') {
+    throw new Error(`Invalid automation name: ${JSON.stringify(automationName)}`);
+  }
   return automationsURL(client, spriteName, `/${encodeURIComponent(automationName)}${suffix}`);
 }
 

@@ -128,6 +128,17 @@ describe('automations', () => {
     assert.equal(automation.lastTriggeredAt, '2026-12-04T21:45:00Z');
   });
 
+  it('rejects dot-segment and empty names without sending a request', async () => {
+    const requests = respondWith(() => new Response(null, { status: 204 }));
+
+    for (const name of ['', '.', '..']) {
+      await assert.rejects(deleteAutomation(client, 'demo', name), /Invalid automation name/);
+      await assert.rejects(createAutomation(client, 'demo', name, { enabled: false }), /Invalid automation name/);
+      await assert.rejects(runAutomation(client, 'demo', name), /Invalid automation name/);
+    }
+    assert.deepEqual(requests, []);
+  });
+
   it('throws an APIError with the code and message from the error envelope', async () => {
     respondWith(() => Response.json(
       { error: { code: 'invalid_automation', message: 'expected exactly five cron fields', details: {} } },
