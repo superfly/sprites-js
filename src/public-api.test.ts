@@ -467,6 +467,28 @@ describe('SpriteCommand and Sprite execution interfaces', () => {
     );
   });
 
+  // Without timeout_ms, provider-backed Sprites stop HTTP exec commands after 30 seconds.
+  for (const { timeout, serverTimeout } of [
+    { timeout: undefined, serverTimeout: '600000' },
+    { timeout: 0, serverTimeout: '600000' },
+    { timeout: 60_000, serverTimeout: '65000' },
+    { timeout: 900_000, serverTimeout: '600000' },
+  ]) {
+    it(`asks the server to run HTTP exec for ${serverTimeout} ms when timeout is ${timeout}`, async () => {
+      const calls: Array<{ url: string; signal?: AbortSignal | null }> = [];
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        calls.push({ url: input.toString(), signal: init?.signal });
+        return new Response(Uint8Array.from([StreamID.Exit, 0]));
+      }) as typeof fetch;
+      const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+
+      await sprite.execFileHTTP('true', [], { timeout });
+      assert.equal(new URL(calls[0].url).searchParams.get('timeout_ms'), serverTimeout);
+      // 0 disables the client timeout, as it does for exec.
+      if (!timeout) assert.equal(calls[0].signal ?? undefined, undefined);
+    });
+  }
+
   // Each string is one reader.read(), the way a proxy or HTTP/2 can merge chunks.
   function installHTTPExecBody(...reads: string[]): void {
     globalThis.fetch = (async () => new Response(new ReadableStream({ start(controller) {

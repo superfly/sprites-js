@@ -408,6 +408,10 @@ export async function execFile(
   });
 }
 
+/** The server's longest HTTP exec, and how long it outlasts the client's timeout. */
+const MAX_HTTP_EXEC_TIMEOUT_MS = 600_000;
+const HTTP_EXEC_TIMEOUT_GRACE_MS = 5_000;
+
 /**
  * Execute a non-TTY command over HTTP for environments without WebSockets.
  *
@@ -415,6 +419,9 @@ export async function execFile(
  * therefore relies on HTTP transport chunk boundaries being preserved. This
  * method rejects frame types that reveal re-chunking, but cannot detect every
  * coalesced frame. Prefer the WebSocket exec methods for large output.
+ *
+ * The server runs a command for at most 10 minutes; a `timeout` of 0 or unset
+ * asks for that maximum.
  */
 export async function execFileHTTP(
   sprite: Sprite,
@@ -435,9 +442,16 @@ export async function execFileHTTP(
       (!Number.isFinite(options.timeout) || options.timeout < 0)) {
     throw new TypeError('timeout must be a non-negative finite number');
   }
+  // 0 disables the timeout, as it does for exec.
+  const timeout = options.timeout || undefined;
+  // Without timeout_ms, provider-backed Sprites stop the command after 30
+  // seconds. Let it outlast the client's timeout, up to the 10-minute limit.
+  url.searchParams.set('timeout_ms', String(timeout === undefined
+    ? MAX_HTTP_EXEC_TIMEOUT_MS
+    : Math.min(timeout + HTTP_EXEC_TIMEOUT_GRACE_MS, MAX_HTTP_EXEC_TIMEOUT_MS)));
   const signals = [
     options.signal,
-    options.timeout === undefined ? undefined : AbortSignal.timeout(options.timeout),
+    timeout === undefined ? undefined : AbortSignal.timeout(timeout),
   ].filter((signal): signal is AbortSignal => signal !== undefined);
   const requestSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
 
