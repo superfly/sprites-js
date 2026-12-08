@@ -192,6 +192,65 @@ describe('SpriteCommand and Sprite execution interfaces', () => {
     assert.deepEqual(messages, [{ type: 'session_info', session_id: '1107', tty: true }]);
   });
 
+  it('keeps the exit code when a message listener closes the command', async () => {
+    installWebSocket();
+    const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+    const command = new SpriteCommand(sprite, 'sh', ['-c', 'exit 3'], { tty: false });
+    const exits: number[] = [];
+    command.on('exit', code => exits.push(code));
+    command.on('message', (msg: any) => {
+      if (msg.type === 'exit') command.close();
+    });
+    await command.start();
+
+    MockWebSocket.instances[0].dispatch('message', { data: '{"type":"exit","exit_code":3}' });
+
+    assert.equal(await command.wait(), 3);
+    assert.equal(command.exitCode(), 3);
+    assert.deepEqual(exits, [3]);
+  });
+
+  it('keeps the exit code when a message listener edits the exit message', async () => {
+    installWebSocket();
+    const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+    const command = new SpriteCommand(sprite, 'sh', ['-c', 'exit 3'], { tty: false });
+    command.on('message', (msg: any) => {
+      msg.exit_code = 0;
+    });
+    await command.start();
+
+    MockWebSocket.instances[0].dispatch('message', { data: '{"type":"exit","exit_code":3}' });
+
+    assert.equal(await command.wait(), 3);
+    assert.equal(command.exitCode(), 3);
+  });
+
+  for (const tty of [true, false]) {
+    it(`applies the attached session's mode before emitting session_info (tty: ${tty})`, async () => {
+      installWebSocket();
+      const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+      // Start in the other mode, so a mode applied after the listener ran shows up in what was sent.
+      const command = new SpriteCommand(sprite, 'tmux', ['attach', '-t', '1107'], { sessionId: '1107', tty: !tty });
+      command.on('message', (msg: any) => {
+        if (msg.type !== 'session_info') return;
+        command.stdin.write('A');
+        command.resize(100, 30);
+      });
+      const started = command.start();
+      await new Promise(resolve => setImmediate(resolve));
+
+      const ws = MockWebSocket.instances[0];
+      ws.dispatch('message', { data: JSON.stringify({ type: 'session_info', session_id: '1107', tty }) });
+      await started;
+      await new Promise(resolve => setImmediate(resolve));
+
+      const stdin = ws.sent.filter(value => Buffer.isBuffer(value)).map(value => [...(value as Buffer)]);
+      const resizes = ws.sent.filter(value => typeof value === 'string').map(value => JSON.parse(value as string));
+      assert.deepEqual(stdin, [tty ? [0x41] : [StreamID.Stdin, 0x41]]);
+      assert.deepEqual(resizes, tty ? [{ type: 'resize', cols: 100, rows: 30 }] : []);
+    });
+  }
+
   it('covers Sprite spawn, session, exec, and execFile convenience methods', async () => {
     installWebSocket();
     const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');

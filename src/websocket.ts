@@ -20,6 +20,8 @@ export class WSCommand extends EventEmitter {
   private started: boolean = false;
   private done: boolean = false;
   private closeRequested: boolean = false;
+  /** Set while start() waits for the attached session's session_info */
+  private applySessionInfo: ((info: any) => void) | null = null;
 
   /** Whether this is attaching to an existing session */
   isAttach: boolean = false;
@@ -116,29 +118,19 @@ export class WSCommand extends EventEmitter {
   private waitForSessionInfo(): Promise<void> {
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
+        this.applySessionInfo = null;
         reject(new Error('Timeout waiting for session_info'));
       }, 10_000);
 
-      const messageHandler = (event: MessageEvent) => {
-        if (typeof event.data === 'string') {
-          try {
-            const info = JSON.parse(event.data);
-            // handleMessage emits every text message, so this only has to
-            // watch for session_info.
-            if (info.type === 'session_info') {
-              clearTimeout(timeout);
-              this.ws?.removeEventListener('message', messageHandler);
-              this.tty = info.tty === true;
-              resolve();
-            }
-          } catch {
-            // Not JSON, ignore during session_info wait
-          }
-        }
-        // Ignore binary messages during this phase - they're historical output
+      // handleMessage calls this before it emits the message. A listener
+      // may write to stdin or resize from its session_info callback, and
+      // both depend on the mode.
+      this.applySessionInfo = (info) => {
+        clearTimeout(timeout);
+        this.applySessionInfo = null;
+        this.tty = info.tty === true;
+        resolve();
       };
-
-      this.ws?.addEventListener('message', messageHandler);
     });
   }
 
@@ -156,9 +148,21 @@ export class WSCommand extends EventEmitter {
         this.emit('message', event.data);
         return;
       }
+      if (msg?.type === 'session_info') {
+        this.applySessionInfo?.(msg);
+      }
+      // Read the exit code and store it before listeners run. A listener
+      // can close the command or change the message, and the result has
+      // to stay the one the server sent.
+      const exitCode = msg?.type === 'exit'
+        ? (typeof msg.exit_code === 'number' ? msg.exit_code : 0)
+        : null;
+      if (exitCode !== null && !this.done) {
+        this.exitCode = exitCode;
+      }
       this.emit('message', msg);
-      if (msg?.type === 'exit') {
-        this.finish(typeof msg.exit_code === 'number' ? msg.exit_code : 0);
+      if (exitCode !== null) {
+        this.finish(exitCode);
       }
     } else if (this.tty) {
       // TTY mode - binary is raw terminal data
