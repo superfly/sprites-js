@@ -545,6 +545,7 @@ describe('control interfaces', () => {
     const sent: Buffer[] = [];
     const fakeConnection = {
       sendData: (data: Buffer) => { sent.push(data); },
+      bufferedAmount: () => 0,
     } as unknown as ControlConnection;
     const op = new OpConn(fakeConnection, false);
     const stdout: Buffer[] = [];

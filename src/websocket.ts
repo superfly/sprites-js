@@ -11,6 +11,112 @@ import { Writable } from 'node:stream';
 import { StreamID, ControlMessage } from './types.js';
 
 /**
+ * Most stdin bytes sent in one WebSocket message. The API closes the exec
+ * socket with 1009 when a message is too large: Sprites 1 allows 16 MiB per
+ * message, and Sprites 2 allows 1 MiB per frame including the frame header.
+ * Half of the smaller limit leaves room for the StreamID byte and framing.
+ */
+export const STDIN_CHUNK_SIZE = 512 * 1024;
+
+/** How often to re-check bufferedAmount while waiting for the socket to drain. */
+const DRAIN_POLL_MS = 2;
+
+/** How a StdinSender reaches its socket. */
+export interface StdinSenderOptions {
+  /** Send one message on the socket */
+  send: (message: Buffer) => void;
+  /** The socket's bufferedAmount */
+  bufferedAmount: () => number;
+  /** Frame one chunk: add the StreamID byte, or return the raw data for TTY */
+  frame: (chunk: Buffer) => Buffer;
+  /** False once sending must stop (socket or operation closed) */
+  canSend: () => boolean;
+}
+
+/**
+ * Sends stdin over a WebSocket in order, at most STDIN_CHUNK_SIZE bytes per
+ * message. A chunk goes out only while bufferedAmount is at most
+ * STDIN_CHUNK_SIZE, so a large write doesn't queue unbounded memory in the
+ * socket. With nothing queued, write() sends what fits immediately, as a
+ * single send did before; the rest is copied, because callers may reuse their
+ * buffer once write() returns, and sent as the socket drains.
+ */
+export class StdinSender {
+  private queue: Promise<void> = Promise.resolve();
+  private pending = 0;
+
+  constructor(private options: StdinSenderOptions) {}
+
+  /**
+   * Send data in chunks. Resolves once every chunk has been handed to the
+   * socket; rejects if sending stops first. Rejections are handled, so a
+   * caller may ignore the promise.
+   */
+  write(data: Buffer): Promise<void> {
+    const { send, frame, canSend, bufferedAmount } = this.options;
+    const chunks: Buffer[] = [];
+    let offset = 0;
+    do {
+      chunks.push(data.subarray(offset, offset + STDIN_CHUNK_SIZE));
+      offset += STDIN_CHUNK_SIZE;
+    } while (offset < data.length);
+
+    let next = 0;
+    if (this.pending === 0) {
+      while (next < chunks.length && canSend() && bufferedAmount() <= STDIN_CHUNK_SIZE) {
+        send(frame(chunks[next++]));
+      }
+      if (next === chunks.length) return Promise.resolve();
+    }
+    const rest = chunks.slice(next).map((chunk) => Buffer.from(chunk));
+    return this.enqueue(async () => {
+      for (const chunk of rest) {
+        await this.drain();
+        if (!canSend()) throw new Error('stdin closed before all data was sent');
+        send(frame(chunk));
+      }
+    });
+  }
+
+  /** Send a final message (stdin EOF) after every queued write; skipped if sending has stopped. */
+  end(message: Buffer): Promise<void> {
+    const { send, canSend } = this.options;
+    if (this.pending === 0) {
+      if (canSend()) send(message);
+      return Promise.resolve();
+    }
+    return this.enqueue(async () => {
+      if (canSend()) send(message);
+    });
+  }
+
+  /** Run task after every earlier task; the queue continues past a failed task. */
+  private enqueue(task: () => Promise<void>): Promise<void> {
+    this.pending++;
+    const run = this.queue.then(task).finally(() => {
+      this.pending--;
+    });
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  /** Resolve once bufferedAmount is at most STDIN_CHUNK_SIZE or sending has stopped. */
+  private async drain(): Promise<void> {
+    while (this.options.canSend() && this.options.bufferedAmount() > STDIN_CHUNK_SIZE) {
+      await new Promise((resolve) => setTimeout(resolve, DRAIN_POLL_MS));
+    }
+  }
+}
+
+/** Prefix a stdin chunk with the Stdin StreamID byte (non-TTY protocol). */
+export function stdinFrame(chunk: Buffer): Buffer {
+  const message = Buffer.allocUnsafe(chunk.length + 1);
+  message[0] = StreamID.Stdin;
+  chunk.copy(message, 1);
+  return message;
+}
+
+/**
  * WebSocket command execution handler
  */
 export class WSCommand extends EventEmitter {
@@ -20,6 +126,7 @@ export class WSCommand extends EventEmitter {
   private started: boolean = false;
   private done: boolean = false;
   private closeRequested: boolean = false;
+  private stdinSender: StdinSender | null = null;
 
   /** Whether this is attaching to an existing session */
   isAttach: boolean = false;
@@ -212,33 +319,38 @@ export class WSCommand extends EventEmitter {
   }
 
   /**
-   * Write data to stdin
+   * Write data to stdin, split into messages of at most STDIN_CHUNK_SIZE bytes.
+   * Throws if the socket isn't open; the promise resolves once every chunk has
+   * been handed to the socket, and rejects if it closes first.
    */
-  writeStdin(data: Buffer): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new Error('WebSocket not open');
-    }
-
-    if (this.tty) {
-      this.ws.send(data);
-    } else {
-      const message = Buffer.allocUnsafe(data.length + 1);
-      message[0] = StreamID.Stdin;
-      data.copy(message, 1);
-      this.ws.send(message);
-    }
+  writeStdin(data: Buffer): Promise<void> {
+    return this.stdin().write(data);
   }
 
   /**
-   * Send stdin EOF
+   * Send stdin EOF after every queued stdin write (non-TTY only)
    */
-  sendStdinEOF(): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+  sendStdinEOF(): Promise<void> {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.tty) return Promise.resolve();
+    return this.stdin().end(Buffer.from([StreamID.StdinEOF]));
+  }
 
-    if (!this.tty) {
-      const message = Buffer.from([StreamID.StdinEOF]);
-      this.ws.send(message);
+  /**
+   * The stdin sender for the open socket; throws if the socket isn't open.
+   */
+  private stdin(): StdinSender {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      throw new Error('WebSocket not open');
     }
+    // Created on first use, after start() has settled TTY mode for attaches.
+    this.stdinSender ??= new StdinSender({
+      send: (message) => ws.send(message),
+      bufferedAmount: () => ws.bufferedAmount,
+      frame: (chunk) => (this.tty ? chunk : stdinFrame(chunk)),
+      canSend: () => ws.readyState === WebSocket.OPEN,
+    });
+    return this.stdinSender;
   }
 
   /**
