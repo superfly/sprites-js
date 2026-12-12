@@ -30,6 +30,14 @@ import {
   updateResourcesPolicy,
   deleteResourcesPolicy,
 } from './policy.js';
+import {
+  listAutomations,
+  getAutomation,
+  createAutomation,
+  updateAutomation,
+  deleteAutomation,
+  runAutomation,
+} from './automations.js';
 import { SpriteFilesystem } from './filesystem.js';
 import { ControlConnection, getControlConnection, closeControlConnection, hasControlConnection } from './control.js';
 import type {
@@ -53,6 +61,8 @@ import type {
   RunCodeLanguage,
   RunCodeOptions,
   RunCodeResult,
+  Automation,
+  AutomationRequest,
 } from './types.js';
 import { PortWatcher } from './watch.js';
 
@@ -490,6 +500,53 @@ export class Sprite {
 
   async deleteResourcesPolicy(): Promise<void> {
     return deleteResourcesPolicy(this.client, this.name);
+  }
+
+  // ========== Automations API ==========
+
+  /**
+   * List all automations on this sprite
+   */
+  async listAutomations(): Promise<Automation[]> {
+    return listAutomations(this.client, this.name);
+  }
+
+  /**
+   * Get a specific automation
+   */
+  async getAutomation(automationName: string): Promise<Automation> {
+    return getAutomation(this.client, this.name, automationName);
+  }
+
+  /**
+   * Create an automation, or update it if one with this name exists
+   * @param automationName - Letters, digits, `_` and `-`, up to 64 characters
+   * @param request - `when` is required when creating
+   */
+  async createAutomation(automationName: string, request: AutomationRequest): Promise<Automation> {
+    return createAutomation(this.client, this.name, automationName, request);
+  }
+
+  /**
+   * Update an automation; fields the request omits keep their values
+   */
+  async updateAutomation(automationName: string, request: AutomationRequest): Promise<Automation> {
+    return updateAutomation(this.client, this.name, automationName, request);
+  }
+
+  /**
+   * Delete an automation
+   */
+  async deleteAutomation(automationName: string): Promise<void> {
+    return deleteAutomation(this.client, this.name, automationName);
+  }
+
+  /**
+   * Trigger an automation now. Resolves once the run is accepted, not when
+   * its action finishes.
+   */
+  async runAutomation(automationName: string): Promise<Automation> {
+    return runAutomation(this.client, this.name, automationName);
   }
 
   // ========== Filesystem API ==========

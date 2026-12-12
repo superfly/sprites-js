@@ -420,8 +420,10 @@ export function parseAPIError(
   if (body) {
     try {
       const data = JSON.parse(body);
-      errorCode = data.error;
-      message = data.message || '';
+      // Some endpoints nest the code and message: {"error": {"code", "message"}}
+      const envelope = data.error && typeof data.error === 'object' ? data.error : undefined;
+      errorCode = envelope ? envelope.code : data.error;
+      message = (envelope ? envelope.message : data.message) || '';
       limit = data.limit;
       windowSeconds = data.window_seconds;
       retryAfterSeconds = data.retry_after_seconds;
@@ -755,6 +757,86 @@ export interface ResourcesPolicy {
     limitMB: number;
     autoscale?: boolean;
   };
+}
+
+// ========== Automation Types ==========
+
+/** Cron schedule that triggers an automation. */
+export interface AutomationTrigger {
+  type: 'cron';
+  /** Five cron fields (minute hour day-of-month month day-of-week), e.g. "0 9 * * MON-FRI" */
+  expression: string;
+  /**
+   * IANA time zone the expression matches in. Defaults to "UTC" on create;
+   * omitting it on update keeps the current zone. The zone of an existing
+   * automation can't be changed; delete and recreate it instead.
+   */
+  timezone?: string;
+}
+
+/** Wake the Sprite, optionally holding it awake for `timeout` seconds. */
+export interface AutomationWakeAction {
+  type: 'wake';
+  /** Seconds to hold the Sprite awake after it is ready, then sleep it (1-86400). Without it, the normal idle policy applies */
+  timeout?: number;
+}
+
+/** Run a command on the Sprite, waking it first if needed. */
+export interface AutomationExecAction {
+  type: 'exec';
+  /** Command and arguments (1-128 strings); use a script for shell syntax */
+  argv: string[];
+  /** What to do after the command: nothing (default), sleep if this run woke the Sprite, or always sleep */
+  after?: 'none' | 'sleep_if_woken' | 'sleep';
+  /** Seconds before the command is cancelled (1-86400, server default 300) */
+  timeout?: number;
+}
+
+/** The single action an automation performs. */
+export type AutomationAction = AutomationWakeAction | AutomationExecAction;
+
+/** A named automation stored on a Sprite. Timestamps are ISO 8601 strings in UTC. */
+export interface Automation {
+  id: string;
+  name: string;
+  when: AutomationTrigger;
+  action: AutomationAction;
+  /** False pauses scheduled runs; manual runs still work */
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+  /** Next scheduled run, absent while paused */
+  nextRunAt?: string;
+  /** Up to five upcoming scheduled runs, empty while paused */
+  nextRuns: string[];
+  /** Latest occurrence considered by the scheduler */
+  lastScheduledAt?: string;
+  /** When the automation last triggered (not when its work finished) */
+  lastTriggeredAt?: string;
+  /** Latest occurrence skipped, for being over an hour late or because an earlier batch was still active */
+  lastSkippedAt?: string;
+  /** Set to "overlap" when a scheduled run was skipped because an earlier batch was still active */
+  lastSkipReason?: string;
+  /** When the latest exec finished */
+  lastFinishedAt?: string;
+  /** Exit code of the latest exec */
+  lastExitCode?: number;
+  /** Error from the latest exec, if it failed or was interrupted */
+  lastError?: string;
+}
+
+/**
+ * Request body for creating or updating an automation. `when` is required
+ * when creating. On update, omitted fields keep their values, and a supplied
+ * `when` or `action` replaces the whole object, except that an omitted
+ * `timezone` keeps the current zone.
+ */
+export interface AutomationRequest {
+  when?: AutomationTrigger;
+  /** Defaults to `{ type: 'wake' }` for a new automation */
+  action?: AutomationAction;
+  /** Defaults to true for a new automation */
+  enabled?: boolean;
 }
 
 // ========== Filesystem Types ==========

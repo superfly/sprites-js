@@ -301,6 +301,18 @@ describe('parseAPIError', () => {
     assert.strictEqual(err.upgradeUrl, 'https://fly.io/upgrade');
   });
 
+  it('should parse a nested error envelope', () => {
+    const body = JSON.stringify({
+      error: { code: 'invalid_automation', message: 'expected exactly five cron fields', details: {} },
+    });
+
+    const err = parseAPIError(400, body);
+    assert.ok(err);
+    assert.strictEqual(err.statusCode, 400);
+    assert.strictEqual(err.errorCode, 'invalid_automation');
+    assert.strictEqual(err.message, 'expected exactly five cron fields');
+  });
+
   it('should parse rate limit headers', () => {
     const headers = {
       'Retry-After': '30',
