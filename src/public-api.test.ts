@@ -176,6 +176,34 @@ describe('SpriteCommand and Sprite execution interfaces', () => {
     });
   }
 
+  it('ignores a malformed exit status and honors the first valid exit frame', async () => {
+    installWebSocket();
+    const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+    const command = new SpriteCommand(sprite, 'sh', []);
+    const exits: number[] = [];
+    command.on('exit', code => exits.push(code));
+    await command.start();
+
+    const ws = MockWebSocket.instances[0];
+    ws.dispatch('message', { data: '{"type":"exit","exit_code":"3"}' });
+    assert.equal(ws.readyState, MockWebSocket.OPEN);
+    ws.dispatch('message', { data: binary(StreamID.Exit, 3) });
+    ws.dispatch('message', { data: '{"type":"exit","exit_code":0}' });
+    assert.deepEqual(exits, [3]);
+    assert.equal(command.exitCode(), 3);
+  });
+
+  it('completes an attach when the command exits before session_info', async () => {
+    installWebSocket();
+    const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');
+    const command = new SpriteCommand(sprite, 'sh', [], { sessionId: '1107' });
+    const started = command.start();
+    await new Promise(resolve => setImmediate(resolve));
+    MockWebSocket.instances[0].dispatch('message', { data: '{"type":"exit","exit_code":7}' });
+    await started;
+    assert.equal(await command.wait(), 7);
+  });
+
   it('emits session_info once when attaching to a session', async () => {
     installWebSocket();
     const sprite = new SpritesClient('token', { baseURL: 'https://example.test' }).sprite('demo');

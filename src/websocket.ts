@@ -127,8 +127,7 @@ export class WSCommand extends EventEmitter {
   private done: boolean = false;
   private closeRequested: boolean = false;
   private stdinSender: StdinSender | null = null;
-  /** Set while start() waits for the attached session's session_info */
-  private applySessionInfo: ((info: any) => void) | null = null;
+  private completeAttach: (() => void) | null = null;
 
   /** Whether this is attaching to an existing session */
   isAttach: boolean = false;
@@ -170,24 +169,28 @@ export class WSCommand extends EventEmitter {
 
         this.ws.binaryType = 'arraybuffer';
 
-        this.ws.addEventListener('open', async () => {
+        let attachTimeout: ReturnType<typeof setTimeout> | undefined;
+        const ready = () => {
+          clearTimeout(attachTimeout);
+          this.completeAttach = null;
+          resolved = true;
+          resolve();
+        };
+
+        this.ws.addEventListener('open', () => {
           if (this.closeRequested) {
             this.ws?.close(1000, '');
             return;
           }
 
-          // When attaching to an existing session, wait for session_info to determine TTY mode
-          if (this.isAttach) {
-            try {
-              await this.waitForSessionInfo();
-            } catch (err) {
-              reject(err);
-              return;
-            }
-          }
+          if (!this.isAttach) return ready();
 
-          resolved = true;
-          resolve();
+          // A short-lived session may exit before it reports its TTY mode.
+          this.completeAttach = ready;
+          attachTimeout = setTimeout(() => {
+            this.completeAttach = null;
+            reject(new Error('Timeout waiting for session_info'));
+          }, 10_000);
         });
 
         this.ws.addEventListener('error', (event: any) => {
@@ -205,6 +208,8 @@ export class WSCommand extends EventEmitter {
 
         this.ws.addEventListener('close', (event) => {
           if (!resolved) {
+            clearTimeout(attachTimeout);
+            this.completeAttach = null;
             const error = new Error(`WebSocket closed before open: code=${event.code} reason=${event.reason || 'none'} (url: ${this.url})`);
             this.emit('error', error);
             reject(error);
@@ -215,29 +220,6 @@ export class WSCommand extends EventEmitter {
       } catch (error) {
         reject(error);
       }
-    });
-  }
-
-  /**
-   * Wait for session_info message when attaching to a session.
-   * Sets TTY mode based on the session's actual mode.
-   */
-  private waitForSessionInfo(): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.applySessionInfo = null;
-        reject(new Error('Timeout waiting for session_info'));
-      }, 10_000);
-
-      // handleMessage calls this before it emits the message. A listener
-      // may write to stdin or resize from its session_info callback, and
-      // both depend on the mode.
-      this.applySessionInfo = (info) => {
-        clearTimeout(timeout);
-        this.applySessionInfo = null;
-        this.tty = info.tty === true;
-        resolve();
-      };
     });
   }
 
@@ -255,21 +237,24 @@ export class WSCommand extends EventEmitter {
         this.emit('message', event.data);
         return;
       }
-      if (msg?.type === 'session_info') {
-        this.applySessionInfo?.(msg);
+      if (msg?.type === 'session_info' && this.completeAttach) {
+        // Listeners can write stdin or resize immediately.
+        this.tty = msg.tty === true;
+        this.completeAttach();
       }
       // Read the exit code and store it before listeners run. A listener
       // can close the command or change the message, and the result has
       // to stay the one the server sent.
-      const exitCode = msg?.type === 'exit'
-        ? (typeof msg.exit_code === 'number' ? msg.exit_code : 0)
-        : null;
-      if (exitCode !== null && !this.done) {
-        this.exitCode = exitCode;
-      }
-      this.emit('message', msg);
-      if (exitCode !== null) {
-        this.finish(exitCode);
+      const code = msg?.exit_code === undefined ? 0 : msg.exit_code;
+      if (msg?.type === 'exit' && Number.isSafeInteger(code) && !this.done) {
+        this.exitCode = code;
+        try {
+          this.emit('message', msg);
+        } finally {
+          this.close();
+        }
+      } else {
+        this.emit('message', msg);
       }
     } else if (this.tty) {
       // TTY mode - binary is raw terminal data
@@ -291,27 +276,13 @@ export class WSCommand extends EventEmitter {
           this.emit('stderr', payload);
           break;
         case StreamID.Exit:
-          this.finish(payload.length > 0 ? payload[0] : 0);
+          if (!this.done) {
+            this.exitCode = payload.length > 0 ? payload[0] : 0;
+            this.close();
+          }
           break;
       }
     }
-  }
-
-  /**
-   * Record the exit code, emit 'exit' and close the socket.
-   *
-   * Emit 'exit' immediately. The server holds the WS open ~5s after
-   * sending EXIT before initiating its own close handshake, so
-   * waiting for handleClose to fire 'exit' adds a fixed ~5s tax to
-   * every exec. Fire-and-forget close — matches the Elixir SDK.
-   */
-  private finish(exitCode: number): void {
-    if (!this.done) {
-      this.done = true;
-      this.exitCode = exitCode;
-      this.emit('exit', this.exitCode);
-    }
-    this.close();
   }
 
   /**
@@ -415,7 +386,9 @@ export class WSCommand extends EventEmitter {
    */
   close(): void {
     this.closeRequested = true;
+    this.completeAttach?.();
 
+    // Emit immediately: the server can hold the socket open ~5s after EXIT.
     if (!this.done) {
       this.done = true;
       this.emit('exit', this.exitCode);
