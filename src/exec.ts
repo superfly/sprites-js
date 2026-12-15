@@ -99,16 +99,35 @@ export class SpriteCommand extends EventEmitter {
    * Set up stream connections
    */
   private setupStreams(): void {
-    // Stdin: user writes -> WebSocket
-    this.stdin.on('data', (chunk: Buffer) => {
+    // Stdin: user writes -> WebSocket. Pause while a write is still being
+    // sent so stdin.write() returns false and callers see backpressure.
+    const stdin = this.stdin as PassThrough;
+    // A queued send only fails once the socket has left OPEN (the command
+    // exited or the connection dropped). That input, and anything stdin held
+    // back while it was pending, is dropped silently, as it was when every
+    // write went out in one message; 'exit' reports the outcome.
+    let dropping = false;
+    stdin.on('data', (chunk: Buffer) => {
+      if (dropping) return;
+      let sent: Promise<void>;
       try {
-        this.wsCmd.writeStdin(chunk);
+        sent = this.wsCmd.writeStdin(chunk);
       } catch (error) {
         this.emit('error', error);
+        return;
       }
+      stdin.pause();
+      sent.then(
+        () => stdin.resume(),
+        () => {
+          dropping = true;
+          stdin.resume();
+        }
+      );
     });
 
-    this.stdin.on('end', () => {
+    stdin.on('end', () => {
+      // Queued behind any stdin chunks still being sent.
       this.wsCmd.sendStdinEOF();
     });
 
@@ -638,16 +657,20 @@ async function execFileViaControl(
         settler.reject(error);
       });
 
-      // Send any input, then stdin EOF
-      try {
+      // Send any input, then stdin EOF. Writes are queued in order; awaiting
+      // them surfaces a send that fails partway.
+      const sendInput = async () => {
         if (options.input !== undefined) {
-          for (const chunk of inputChunks(options.input)) op.write(chunk);
+          for (const chunk of inputChunks(options.input)) await op.write(chunk);
         }
-        op.sendEOF();
-      } catch (error) {
+        await op.sendEOF();
+      };
+      sendInput().catch((error) => {
+        // A closed operation settles through op.wait() below.
+        if (settler.isSettled() || op.isClosed()) return;
         cc.close();
         settler.reject(error as Error);
-      }
+      });
 
       if (!settler.isSettled()) {
         const cancellation = createExecCancellation(

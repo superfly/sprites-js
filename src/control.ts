@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events';
 import { authHeaders } from './client-signals.js';
 import type { Sprite } from './sprite.js';
 import { StreamID } from './types.js';
+import { StdinSender, stdinFrame } from './websocket.js';
 
 // Control envelope protocol constants (must match server's pkg/wss).
 const CONTROL_PREFIX = 'control:';
@@ -49,6 +50,7 @@ export interface StartOpOptions {
 export class OpConn extends EventEmitter {
   private closed: boolean = false;
   private exitCode: number = -1;
+  private stdinSender: StdinSender | null = null;
 
   constructor(
     private cc: ControlConnection,
@@ -58,31 +60,38 @@ export class OpConn extends EventEmitter {
   }
 
   /**
-   * Write data to the operation (stdin)
+   * Write data to the operation (stdin), split into messages of at most
+   * STDIN_CHUNK_SIZE bytes. Throws if the operation is closed; the promise
+   * resolves once every chunk has been handed to the socket, and rejects if
+   * the operation or connection closes first.
    */
-  write(data: Buffer): void {
+  write(data: Buffer): Promise<void> {
     if (this.closed) {
       throw new Error('Operation closed');
     }
-
-    if (this.tty) {
-      // PTY mode - send raw data
-      this.cc.sendData(data);
-    } else {
-      // Non-PTY mode - prepend stream ID
-      const message = Buffer.allocUnsafe(data.length + 1);
-      message[0] = StreamID.Stdin;
-      data.copy(message, 1);
-      this.cc.sendData(message);
-    }
+    return this.stdin().write(data);
   }
 
   /**
-   * Send stdin EOF
+   * Send stdin EOF after every queued write
    */
-  sendEOF(): void {
-    if (this.closed || this.tty) return;
-    this.cc.sendData(Buffer.from([StreamID.StdinEOF]));
+  sendEOF(): Promise<void> {
+    if (this.closed || this.tty) return Promise.resolve();
+    return this.stdin().end(Buffer.from([StreamID.StdinEOF]));
+  }
+
+  /**
+   * The stdin sender for this operation. It stops once the operation closes,
+   * so queued chunks never reach a later operation on the same connection.
+   */
+  private stdin(): StdinSender {
+    this.stdinSender ??= new StdinSender({
+      send: (message) => this.cc.sendData(message),
+      bufferedAmount: () => this.cc.bufferedAmount(),
+      frame: (chunk) => (this.tty ? chunk : stdinFrame(chunk)),
+      canSend: () => !this.closed,
+    });
+    return this.stdinSender;
   }
 
   /**
@@ -421,6 +430,13 @@ export class ControlConnection extends EventEmitter {
       throw new Error('WebSocket not connected');
     }
     this.ws.send(data);
+  }
+
+  /**
+   * Bytes queued on the socket but not yet sent (0 when not connected)
+   */
+  bufferedAmount(): number {
+    return this.ws?.bufferedAmount ?? 0;
   }
 
   /**
