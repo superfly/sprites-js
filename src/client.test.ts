@@ -175,6 +175,16 @@ describe('SpritesClient public interface', () => {
     assert.equal(new URL(calls[0].url).searchParams.get('prefix'), 'dev-');
   });
 
+  // Ensure missing Sprites still reject the delete and only that request carries the policy.
+  it('marks strict deletes without changing the response contract', async () => {
+    const calls = captureFetch(new Response(null, { status: 404 }), new Response(null, { status: 204 }));
+    const client = new SpritesClient('token', { baseURL: 'https://example.test' });
+    await assert.rejects(client.deleteSprite('box'));
+    await client.upgradeSprite('box');
+    assert.equal(new Headers(calls[0].init?.headers).get('Sprites-Delete-Policy'), 'require-existing');
+    assert.equal(new Headers(calls[1].init?.headers).has('Sprites-Delete-Policy'), false);
+  });
+
   it('deletes, upgrades, restarts, and checks a Sprite', async () => {
     const calls = captureFetch(
       new Response(null, { status: 204 }),
