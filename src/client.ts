@@ -270,7 +270,7 @@ export class SpritesClient {
   async deleteSprite(name: string): Promise<void> {
     const response = await this.fetch(`${this.baseURL}/v1/sprites/${encodeURIComponent(name)}`, {
       method: 'DELETE',
-      headers: authHeaders(this.token),
+      headers: authHeaders(this.token, { 'Sprites-Delete-Policy': 'require-existing' }),
       signal: AbortSignal.timeout(this.timeout),
     });
 
